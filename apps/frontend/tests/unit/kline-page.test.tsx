@@ -977,3 +977,24 @@ describe('T70 · 周期聚合', () => {
     expect(aggregateBars(bars, 'day')).toEqual(bars);
   });
 });
+
+describe('Kline · 行情写窗口降级', () => {
+  it('写窗口内 K线请求失败时不显示错误，并提示行情更新中', async () => {
+    getMock.mockImplementation(async (url: string) => {
+      const u = String(url);
+      if (u.includes('/quote/') && u.includes('/kline')) {
+        throw new Error('DuckDB 正在被行情更新写入');
+      }
+      if (u === '/market/latest-date') {
+        return mockResponse({ date: null, quoteWriting: true });
+      }
+      return mockResponse([]);
+    });
+
+    const { default: Kline } = await import('../../src/pages/Kline');
+    renderWithRouter(<Kline />, { initialEntries: ['/kline'] });
+
+    await waitFor(() => expect(screen.getByTestId('kline-quote-writing')).toBeInTheDocument());
+    expect(screen.queryByTestId('kline-error')).not.toBeInTheDocument();
+  });
+});
