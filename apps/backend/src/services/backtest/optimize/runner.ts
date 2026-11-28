@@ -134,6 +134,7 @@ async function runTrial(
     selectionScore: evaluation.selectionScore,
     oosMeanCagr: evaluation.oosMeanCagr,
     oosMeanSharpe: evaluation.oosMeanSharpe,
+    oosMeanSortino: evaluation.oosMeanSortino,
     oosMeanCalmar: evaluation.oosMeanCalmar,
     oosMeanVolatility: evaluation.oosMeanVolatility,
     oosRoundTrips: evaluation.oosRoundTrips,

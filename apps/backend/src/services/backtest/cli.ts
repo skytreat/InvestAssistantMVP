@@ -444,6 +444,8 @@ interface RunArgs {
   start: string;
   end: string;
   cash: number;
+  /** 年化无风险利率（用于 Sharpe / Sortino） */
+  riskFreeRate: number;
   universeMode: 'fixed' | 'weak' | 'dynamic';
   /** 需要装载的指数代码（`--universe dynamic` 专用；走弱期由调用方显式传四指数） */
   indexes: string[];
@@ -461,7 +463,7 @@ interface RunArgs {
   transferFeeRate: number;
 }
 
-const RUN_USAGE = `用法: tsx apps/backend/src/services/backtest/cli.ts run --start <YYYY-MM-DD> --end <YYYY-MM-DD> [--strategy buy-and-hold|wufu-rotation|dualmomentum] [--symbol sh510300] [--weight 1] [--rebalance] [--cash 100000] [--universe fixed|weak|dynamic] [--indexes sh000300,sh000510,sz399101,sz399006] [--price open|close] [--benchmark sh510300] [--db <path>|--no-db] [--divisor 20000] [--top-n 300] [--stamp-duty-rate 0.001] [--transfer-fee-rate 0.00002] [--no-missing-bar] [--no-zero-volume]`;
+const RUN_USAGE = `用法: tsx apps/backend/src/services/backtest/cli.ts run --start <YYYY-MM-DD> --end <YYYY-MM-DD> [--strategy buy-and-hold|wufu-rotation|dualmomentum] [--symbol sh510300] [--weight 1] [--rebalance] [--cash 100000] [--risk-free-rate 0.02] [--universe fixed|weak|dynamic] [--indexes sh000300,sh000510,sz399101,sz399006] [--price open|close] [--benchmark sh510300] [--db <path>|--no-db] [--divisor 20000] [--top-n 300] [--stamp-duty-rate 0.001] [--transfer-fee-rate 0.00002] [--no-missing-bar] [--no-zero-volume]`;
 
 function parseRunArgs(argv: readonly string[]): RunArgs {
   const options: RunArgs = {
@@ -472,6 +474,7 @@ function parseRunArgs(argv: readonly string[]): RunArgs {
     start: '',
     end: '',
     cash: 100_000,
+    riskFreeRate: 0,
     universeMode: 'fixed',
     indexes: [],
     priceMode: 'open',
@@ -520,6 +523,15 @@ function parseRunArgs(argv: readonly string[]): RunArgs {
       case '--cash':
         options.cash = Number(readValue());
         break;
+      case '--risk-free-rate':
+      case '--risk-free': {
+        const v = Number(readValue());
+        if (!Number.isFinite(v) || v < -1 || v > 1) {
+          throw new Error(`${arg} 必须是 -1~1 的有限数（年化，收到 ${v}）`);
+        }
+        options.riskFreeRate = v;
+        break;
+      }
       case '--universe': {
         const v = readValue();
         if (v !== 'fixed' && v !== 'weak' && v !== 'dynamic') {
@@ -773,6 +785,7 @@ async function runCommand(argv: readonly string[]): Promise<void> {
       start: args.start,
       end: args.end,
       initialCash: args.cash,
+      riskFreeRate: args.riskFreeRate,
       universeMode: args.universeMode,
       priceMode: args.priceMode,
       // 记录「实际使用的基准」，不要落在引擎缺省值上：dualmomentum 未显式传 --benchmark 时
@@ -827,7 +840,8 @@ async function runCommand(argv: readonly string[]): Promise<void> {
     `最大回撤（比率）=${pct(m.maxDrawdownRatio)}（${m.peakDate ?? '—'} → ${m.troughDate ?? '—'}，金额 ${m.maxDrawdownAmount.toFixed(2)}）`,
   );
   console.log(
-    `年化波动=${pct(m.annualizedVolatility)} / Sharpe=${m.sharpeRatio.toFixed(2)} / Calmar=${m.calmarRatio.toFixed(2)}`,
+    `无风险利率=${pct(args.riskFreeRate)}（年化） / 年化波动=${pct(m.annualizedVolatility)} / ` +
+      `Sharpe=${m.sharpeRatio.toFixed(2)} / Sortino=${m.sortinoRatio.toFixed(2)} / Calmar=${m.calmarRatio.toFixed(2)}`,
   );
   console.log(
     `成交 ${result.trades.length} 笔 / 跳过 ${result.skipped.length} 笔 / 平仓回合 ${m.closedRoundTrips} 笔（胜率 ${pct(m.winRate)}）`,
@@ -1001,7 +1015,7 @@ function printSweepSummary(result: SweepResult): void {
     );
     console.log(
       `  训练段均值 CAGR ${pct(b.trainMeanCagr)} → **样本外均值 CAGR ${pct(b.oosMeanCagr)}** / ` +
-        `Sharpe ${num(b.oosMeanSharpe)} / Calmar ${num(b.oosMeanCalmar)} / ` +
+        `Sharpe ${num(b.oosMeanSharpe)} / Sortino ${num(b.oosMeanSortino)} / Calmar ${num(b.oosMeanCalmar)} / ` +
         `年化波动 ${pct(b.oosMeanVolatility)} / 样本外回合 ${b.oosRoundTrips}`,
     );
     console.log(

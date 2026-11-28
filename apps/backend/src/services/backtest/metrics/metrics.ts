@@ -76,6 +76,7 @@ export interface BacktestMetrics extends DrawdownSummary {
   /** 年化波动率（日收益标准差 × sqrt(252)） */
   annualizedVolatility: number;
   sharpeRatio: number;
+  sortinoRatio: number;
   calmarRatio: number;
   /** 年化换手率 = 总成交额 / 平均权益 / 年数 */
   turnoverAnnualized: number;
@@ -207,6 +208,7 @@ export function computeMetrics(
       cagr: 0,
       annualizedVolatility: 0,
       sharpeRatio: 0,
+      sortinoRatio: 0,
       maxDrawdownRatio: 0,
       maxDrawdownAmount: 0,
       peakDate: null,
@@ -262,6 +264,12 @@ export function computeMetrics(
   const annualizedVolatility = stdev(returns) * Math.sqrt(tradingDaysPerYear);
   const dailyExcess = mean(returns) - riskFreeRate / tradingDaysPerYear;
   const sharpeRatio = stdev(returns) > 0 ? (dailyExcess / stdev(returns)) * Math.sqrt(tradingDaysPerYear) : 0;
+  // Sortino 下行偏差：只惩罚低于无风险日收益的样本，分母仍用全部收益样本数（标准口径）
+  const downsideDeviation = Math.sqrt(
+    mean(returns.map((r) => Math.min(0, r - riskFreeRate / tradingDaysPerYear) ** 2)),
+  );
+  const sortinoRatio =
+    downsideDeviation > 0 ? (dailyExcess / downsideDeviation) * Math.sqrt(tradingDaysPerYear) : 0;
 
   const drawdown = computeMaxDrawdown(points);
   const calmarRatio = drawdown.maxDrawdownRatio > 0 ? cagr / drawdown.maxDrawdownRatio : 0;
@@ -308,6 +316,7 @@ export function computeMetrics(
     cagr,
     annualizedVolatility,
     sharpeRatio,
+    sortinoRatio,
     ...drawdown,
     calmarRatio,
     turnoverAnnualized,

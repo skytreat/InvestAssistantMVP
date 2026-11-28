@@ -204,6 +204,37 @@ describe('M2 指标 · Sharpe', () => {
   });
 });
 
+describe('M2 指标 · Sortino', () => {
+  it('Sortino = 日超额收益均值 / 下行偏差 × √252（默认 rf=0）', () => {
+    const points = [point('2024-01-02', 100), point('2024-01-03', 110), point('2024-01-04', 104.5)];
+    const m = computeMetrics(points, [], { initialEquity: 100 });
+
+    const returns = [0.1, -0.05];
+    const mean = (returns[0] + returns[1]) / 2;
+    const downside = Math.sqrt((Math.min(0, returns[0]) ** 2 + Math.min(0, returns[1]) ** 2) / 2);
+    expect(m.sortinoRatio).toBeCloseTo((mean / downside) * Math.sqrt(252), 8);
+  });
+
+  it('riskFreeRate 按年化折算到日频（下行偏差与超额均值同用日目标）', () => {
+    const points = [point('2024-01-02', 100), point('2024-01-03', 110), point('2024-01-04', 104.5)];
+    const m = computeMetrics(points, [], { initialEquity: 100, riskFreeRate: 0.02 });
+
+    const target = 0.02 / 252;
+    const returns = [0.1, -0.05];
+    const meanExcess = (returns[0] + returns[1]) / 2 - target;
+    const downside = Math.sqrt(
+      (Math.min(0, returns[0] - target) ** 2 + Math.min(0, returns[1] - target) ** 2) / 2,
+    );
+    expect(m.sortinoRatio).toBeCloseTo((meanExcess / downside) * Math.sqrt(252), 8);
+  });
+
+  it('无下行收益时 Sortino 为 0（不是 Infinity/NaN）', () => {
+    const points = [point('2024-01-02', 100), point('2024-01-03', 110), point('2024-01-04', 121)];
+    const m = computeMetrics(points, [], { initialEquity: 100 });
+    expect(m.sortinoRatio).toBe(0);
+  });
+});
+
 describe('M2 指标 · alpha / beta', () => {
   it('策略日收益恒为基准两倍 → beta=2、alpha≈0', () => {
     // 基准日收益：+1%, -2%, +3%, -1%

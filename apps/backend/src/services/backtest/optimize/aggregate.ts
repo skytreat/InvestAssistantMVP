@@ -123,6 +123,7 @@ export interface SweepSummary {
     trainMeanCagr: number | null;
     oosMeanCagr: number | null;
     oosMeanSharpe: number | null;
+    oosMeanSortino: number | null;
     oosMeanCalmar: number | null;
     oosMeanVolatility: number | null;
     oosRoundTrips: number;
@@ -214,6 +215,7 @@ export function summarizeSweep(trials: readonly TrialOutcome[], baseline: TrialO
           trainMeanCagr: bySelection.evaluation.selectionScore,
           oosMeanCagr: bySelection.evaluation.oosMeanCagr,
           oosMeanSharpe: bySelection.evaluation.oosMeanSharpe,
+          oosMeanSortino: bySelection.evaluation.oosMeanSortino,
           oosMeanCalmar: bySelection.evaluation.oosMeanCalmar,
           oosMeanVolatility: bySelection.evaluation.oosMeanVolatility,
           oosRoundTrips: bySelection.evaluation.oosRoundTrips,
