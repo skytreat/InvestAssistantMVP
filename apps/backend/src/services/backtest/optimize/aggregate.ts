@@ -123,6 +123,8 @@ export interface SweepSummary {
     trainMeanCagr: number | null;
     oosMeanCagr: number | null;
     oosMeanSharpe: number | null;
+    oosMeanCalmar: number | null;
+    oosMeanVolatility: number | null;
     oosRoundTrips: number;
     foldCagrs: { foldId: string; train: number; test: number }[];
     /** 每一折测试段都跑赢基线？ */
@@ -212,6 +214,8 @@ export function summarizeSweep(trials: readonly TrialOutcome[], baseline: TrialO
           trainMeanCagr: bySelection.evaluation.selectionScore,
           oosMeanCagr: bySelection.evaluation.oosMeanCagr,
           oosMeanSharpe: bySelection.evaluation.oosMeanSharpe,
+          oosMeanCalmar: bySelection.evaluation.oosMeanCalmar,
+          oosMeanVolatility: bySelection.evaluation.oosMeanVolatility,
           oosRoundTrips: bySelection.evaluation.oosRoundTrips,
           foldCagrs: bySelection.evaluation.folds.map((f) => ({
             foldId: f.foldId,

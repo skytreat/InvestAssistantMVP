@@ -177,6 +177,33 @@ describe('M2 指标 · 回合交易', () => {
   });
 });
 
+describe('M2 指标 · Sharpe', () => {
+  it('Sharpe = 日超额收益均值 / 日收益标准差 × √252（默认 rf=0）', () => {
+    const points = [point('2024-01-02', 100), point('2024-01-03', 110), point('2024-01-04', 132)];
+    const m = computeMetrics(points, [], { initialEquity: 100 });
+
+    const returns = [0.1, 0.2];
+    const mean = 0.15;
+    const stdev = Math.sqrt(((returns[0] - mean) ** 2 + (returns[1] - mean) ** 2) / 1);
+    expect(m.sharpeRatio).toBeCloseTo((mean / stdev) * Math.sqrt(252), 8);
+  });
+
+  it('riskFreeRate 按年化折算到日频', () => {
+    const points = [point('2024-01-02', 100), point('2024-01-03', 110), point('2024-01-04', 132)];
+    const m = computeMetrics(points, [], { initialEquity: 100, riskFreeRate: 0.02 });
+
+    const mean = 0.15;
+    const stdev = Math.sqrt((0.1 - mean) ** 2 + (0.2 - mean) ** 2);
+    expect(m.sharpeRatio).toBeCloseTo(((mean - 0.02 / 252) / stdev) * Math.sqrt(252), 8);
+  });
+
+  it('零波动时 Sharpe 为 0（不是 Infinity/NaN）', () => {
+    const points = [point('2024-01-02', 100), point('2024-01-03', 100), point('2024-01-04', 100)];
+    const m = computeMetrics(points, [], { initialEquity: 100 });
+    expect(m.sharpeRatio).toBe(0);
+  });
+});
+
 describe('M2 指标 · alpha / beta', () => {
   it('策略日收益恒为基准两倍 → beta=2、alpha≈0', () => {
     // 基准日收益：+1%, -2%, +3%, -1%

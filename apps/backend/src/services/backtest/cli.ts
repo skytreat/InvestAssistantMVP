@@ -827,6 +827,9 @@ async function runCommand(argv: readonly string[]): Promise<void> {
     `最大回撤（比率）=${pct(m.maxDrawdownRatio)}（${m.peakDate ?? '—'} → ${m.troughDate ?? '—'}，金额 ${m.maxDrawdownAmount.toFixed(2)}）`,
   );
   console.log(
+    `年化波动=${pct(m.annualizedVolatility)} / Sharpe=${m.sharpeRatio.toFixed(2)} / Calmar=${m.calmarRatio.toFixed(2)}`,
+  );
+  console.log(
     `成交 ${result.trades.length} 笔 / 跳过 ${result.skipped.length} 笔 / 平仓回合 ${m.closedRoundTrips} 笔（胜率 ${pct(m.winRate)}）`,
   );
   console.log(`换手（年化）=${m.turnoverAnnualized.toFixed(2)} / 平均风险暴露=${pct(m.averageExposure)}`);
@@ -971,6 +974,8 @@ function printSweepSummary(result: SweepResult): void {
   const s = result.summary;
   const pct = (x: number | null | undefined): string =>
     x === null || x === undefined || !Number.isFinite(x) ? 'n/a' : `${(x * 100).toFixed(2)}%`;
+  const num = (x: number | null | undefined): string =>
+    x === null || x === undefined || !Number.isFinite(x) ? 'n/a' : x.toFixed(2);
 
   console.log('');
   console.log('═══ M4 sweep 汇总 ═══');
@@ -995,9 +1000,9 @@ function printSweepSummary(result: SweepResult): void {
         .join(' ')}`,
     );
     console.log(
-      `  训练段均值 CAGR ${pct(b.trainMeanCagr)} → **样本外均值 CAGR ${pct(b.oosMeanCagr)}** / Sharpe ${pct(
-        b.oosMeanSharpe,
-      )} / 样本外回合 ${b.oosRoundTrips}`,
+      `  训练段均值 CAGR ${pct(b.trainMeanCagr)} → **样本外均值 CAGR ${pct(b.oosMeanCagr)}** / ` +
+        `Sharpe ${num(b.oosMeanSharpe)} / Calmar ${num(b.oosMeanCalmar)} / ` +
+        `年化波动 ${pct(b.oosMeanVolatility)} / 样本外回合 ${b.oosRoundTrips}`,
     );
     console.log(
       `  各折：${b.foldCagrs.map((f) => `${f.foldId} train ${pct(f.train)} → test ${pct(f.test)}`).join(' | ')}`,

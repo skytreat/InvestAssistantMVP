@@ -387,6 +387,7 @@ function outcome(trialId: string, params: Record<string, number>, train: number,
       oosMeanCagr: oos,
       oosMeanSharpe: 1,
       oosMeanCalmar: 1,
+      oosMeanVolatility: 0.2,
       oosRoundTrips: 100,
       eligible: true,
       violations: [],
@@ -416,6 +417,7 @@ function outcome(trialId: string, params: Record<string, number>, train: number,
       oosMeanCagr: oos,
       oosMeanSharpe: 1,
       oosMeanCalmar: 1,
+      oosMeanVolatility: 0.2,
       oosRoundTrips: 100,
       eligible: true,
       violations: [],
@@ -502,6 +504,9 @@ describe('aggregate（稳定性与多重检验披露）', () => {
     ];
     const s = summarizeSweep(trials, baseline);
     expect(s.bestBySelection!.trialId).toBe('a');
+    expect(s.bestBySelection!.oosMeanSharpe).toBe(1);
+    expect(s.bestBySelection!.oosMeanCalmar).toBe(1);
+    expect(s.bestBySelection!.oosMeanVolatility).toBe(0.2);
     expect(s.bestByOos!.trialId).toBe('a');
     expect(s.oosDistribution.median).toBeCloseTo(0.16, 9);
     expect(s.bestMinusMedian).toBeCloseTo(0.25 - 0.16, 9);

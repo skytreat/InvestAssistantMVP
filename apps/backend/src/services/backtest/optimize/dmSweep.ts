@@ -254,6 +254,7 @@ interface TrialRow {
   value: number;
   cagr: number;
   maxDrawdown: number;
+  sharpe: number;
   calmar: number;
   excessVs510300: number;
   finalEquity: number;
@@ -328,6 +329,7 @@ function evaluate(
     value,
     cagr: m.cagr,
     maxDrawdown: m.maxDrawdownRatio,
+    sharpe: m.sharpeRatio,
     calmar: m.calmarRatio,
     excessVs510300: m.cagr - benchCagr,
     finalEquity: m.finalEquity,
@@ -363,7 +365,8 @@ async function main(): Promise<void> {
     console.log(
       `BASELINE final=${m.finalEquity.toFixed(2)} cum=${(m.cumulativeReturn * 100).toFixed(2)}% ` +
         `cagr=${(m.cagr * 100).toFixed(2)}% mdd=${(m.maxDrawdownRatio * 100).toFixed(2)}% ` +
-        `trades=${result.trades.length} equityDays=${result.equity.length}`,
+        `vol=${(m.annualizedVolatility * 100).toFixed(2)}% sharpe=${m.sharpeRatio.toFixed(2)} ` +
+        `calmar=${m.calmarRatio.toFixed(2)} trades=${result.trades.length} equityDays=${result.equity.length}`,
     );
     return;
   }
@@ -403,6 +406,7 @@ async function main(): Promise<void> {
       );
       console.log(
         `[${trial.param}=${trial.value}] cagr=${pct(row.cagr)} mdd=${pct(row.maxDrawdown)} ` +
+          `vol=${pct(row.volatility)} sharpe=${row.sharpe.toFixed(2)} calmar=${row.calmar.toFixed(2)} ` +
           `expo=${pct(row.avgExposure)} trades=${row.trades} ${row.seconds.toFixed(1)}s` +
           (row.flags.length > 0 ? ` ⚠ ${row.flags.join(',')}` : ''),
       );

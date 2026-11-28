@@ -3,7 +3,7 @@
  *
  * 排序依据（批准方案 §3）：
  * - **选参**（训练段）：`selectionScore = mean(折1.train.CAGR, 折2.train.CAGR)`
- * - **报告**（测试段）：`oosMeanCagr / oosMeanSharpe / oosMeanCalmar` —— 主指标是样本外，
+ * - **报告**（测试段）：`oosMeanCagr / oosMeanSharpe / oosMeanCalmar / oosMeanVolatility` —— 主指标是样本外，
  *   样本内最优只作参照。
  * - 硬约束（不满足即不参与排序，但仍落库）：
  *   1. 任一折训练段 `maxDrawdownRatio ≤ 基线同段 × 1.2`（防止靠放大回撤换收益）
@@ -45,6 +45,7 @@ export interface TrialEvaluation {
   oosMeanCagr: number | null;
   oosMeanSharpe: number | null;
   oosMeanCalmar: number | null;
+  oosMeanVolatility: number | null;
   /** 样本外总回合数（两折测试段合计） */
   oosRoundTrips: number;
   eligible: boolean;
@@ -130,6 +131,10 @@ export function evaluateTrial(
     folds.length > 0 && folds.every((f) => isFiniteNumber(f.test.calmarRatio))
       ? mean(folds.map((f) => f.test.calmarRatio))
       : null;
+  const oosMeanVolatility =
+    folds.length > 0 && folds.every((f) => isFiniteNumber(f.test.annualizedVolatility))
+      ? mean(folds.map((f) => f.test.annualizedVolatility))
+      : null;
   const oosRoundTrips = rows.reduce((a, r) => a + r.testRoundTrips, 0);
 
   return {
@@ -137,6 +142,7 @@ export function evaluateTrial(
     oosMeanCagr,
     oosMeanSharpe,
     oosMeanCalmar,
+    oosMeanVolatility,
     oosRoundTrips,
     eligible: violations.length === 0 && selectionScore !== null,
     violations,
@@ -154,6 +160,7 @@ export interface TrialMetricsPayload {
   oosMeanCagr: number | null;
   oosMeanSharpe: number | null;
   oosMeanCalmar: number | null;
+  oosMeanVolatility: number | null;
   oosRoundTrips: number;
   eligible: boolean;
   violations: string[];
