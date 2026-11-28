@@ -4,7 +4,7 @@
  * 验证：
  *   1. 正常（非写窗口）：返回 `ok({ date, quoteWriting: false })`
  *   2. 写窗口下 `resolveLatestQuoteDate` 返回 null：返回 `ok({ date: null, quoteWriting: true })`（**不 502**）
- *   3. 写窗口下 `resolveLatestQuoteDate` 抛错：同样返回 `ok({ date: null, quoteWriting: true })`（**不 502**）
+ *   3. 写窗口下 `resolveLatestQuoteDate` 抛错：返回 502（**不静默真实故障**）
  *   4. 非写窗口下 `resolveLatestQuoteDate` 抛错：返回 502 DB_UNAVAILABLE
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
@@ -78,16 +78,15 @@ describe('/api/market/latest-date 写窗口语义', () => {
     expect(body.data.quoteWriting).toBe(true);
   });
 
-  it('写窗口 + 查询抛错：仍返回 ok({ date: null, quoteWriting: true })，不 502', async () => {
+  it('写窗口 + 查询抛错：返回 502 DB_UNAVAILABLE（不静默真实故障）', async () => {
     isDuckDBWritingMock.mockReturnValue(true);
-    resolveLatestQuoteDateMock.mockRejectedValue(new Error('tdx2db sentinel'));
+    resolveLatestQuoteDateMock.mockRejectedValue(new Error('unexpected duckdb failure'));
 
     const res = await app.app.inject({ method: 'GET', url: '/api/market/latest-date' });
-    expect(res.statusCode).toBe(200);
+    expect(res.statusCode).toBe(502);
     const body = JSON.parse(res.body);
-    expect(body.code).toBe(0);
-    expect(body.data.date).toBeNull();
-    expect(body.data.quoteWriting).toBe(true);
+    expect(body.code).toBe('DB_UNAVAILABLE');
+    expect(body.data).toBeNull();
   });
 
   it('非写窗口 + 查询抛错：返回 502 DB_UNAVAILABLE', async () => {

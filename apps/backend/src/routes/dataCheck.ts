@@ -172,9 +172,11 @@ export async function registerDataCheckRoutes(app: FastifyInstance) {
   //     原实现把它包成 502 DB_UNAVAILABLE ⇒ 前端清掉已展示的「最新行情日期」并报错。
   //   - 但写窗口是**预期内的瞬态**（通常 < 85 分钟），库里**已有**上一个完整行情日。
   //     前端只应提示「行情更新中」，不该白屏 / 报错。
-  //   ⇒ 端点在写窗口下**不返回 502**，而是 `ok({ date: null, quoteWriting: true })`，
+  //   ⇒ 端点在写窗口且 `date === null` 时返回 `ok({ date: null, quoteWriting: true })`，
   //     让前端保留既有数据并显示轻量提示。
   //   - 非写窗口下的真实 DB 故障（表缺失 / 文件损坏）仍走 502。
+  //   - 写窗口内的正常 DuckDB 读拒绝会被 `resolveLatestQuoteDate()` 捕获并返回 `null`，
+  //     因此**只有意外异常**才会进入下方 catch；catch 不再按 `quoteWriting` 静默，避免掩盖真实故障。
   app.get('/api/market/latest-date', async (_request, reply) => {
     const quoteWriting = isDuckDBWriting();
     try {
@@ -184,11 +186,7 @@ export async function registerDataCheckRoutes(app: FastifyInstance) {
         return reply.send(ok({ date: null, quoteWriting: true }));
       }
       return reply.send(ok({ date, quoteWriting }));
-    } catch (err) {
-      // 写窗口内查询被拒绝（getInstance 抛错）也按「正常」处理，不 502。
-      if (quoteWriting) {
-        return reply.send(ok({ date: null, quoteWriting: true }));
-      }
+    } catch {
       return reply
         .code(502)
         .send(fail(502, 'DB_UNAVAILABLE', 'DuckDB 不可用（需要先在服务器上执行 tdx2db init）'));

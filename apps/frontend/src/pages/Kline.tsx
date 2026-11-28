@@ -215,6 +215,11 @@ export default function Kline() {
   const [quoteWritingNotice, setQuoteWritingNotice] = useState<string | null>(null);
   /** 当前 rawBars 所属标的（写窗口失败时只有同标的才保留，避免串标的） */
   const loadedSymbolRef = useRef<string | null>(null);
+  /** rawBars 的镜像 ref（写窗口失败时判断是否已有可保留的 K线） */
+  const rawBarsRef = useRef<RawBar[]>([]);
+  useEffect(() => {
+    rawBarsRef.current = rawBars;
+  }, [rawBars]);
 
   /**
    * URL 里的 `?symbol=` 变化（从标的详情 Modal 跳进来）→ 同步到输入框与当前标的
@@ -321,7 +326,10 @@ export default function Kline() {
           writing = false;
         }
         if (writing) {
-          setQuoteWritingNotice('行情更新中，K线详情更新后可查看');
+          const preserved = loadedSymbolRef.current === target && rawBarsRef.current.length > 0;
+          setQuoteWritingNotice(
+            preserved ? '行情更新中，当前展示已有 K 线' : '行情更新中，K线详情更新后可查看',
+          );
           setErr(null);
           if (loadedSymbolRef.current !== target) {
             setRawBars([]);
