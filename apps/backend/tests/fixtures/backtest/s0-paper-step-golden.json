@@ -194,6 +194,7 @@
     "cagr": 1.1304484546323295,
     "annualizedVolatility": 0.47408143495675864,
     "sharpeRatio": 1.6659731224434042,
+    "sortinoRatio": 2.916803732211673,
     "maxDrawdownRatio": 0.04178191073429307,
     "maxDrawdownAmount": 4394.792000000001,
     "peakDate": "2024-01-09",
