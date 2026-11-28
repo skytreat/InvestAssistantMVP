@@ -62,6 +62,8 @@ export default function Admin() {
    */
   const [checksRefreshKey, setChecksRefreshKey] = useState(0);
   const [latestQuoteDate, setLatestQuoteDate] = useState<string | null>(null);
+  /** 行情写窗口（tdx2db 正在写库）—— true 时 date 可能为 null，保留既有值并显示「更新中」 */
+  const [quoteWriting, setQuoteWriting] = useState(false);
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -69,8 +71,14 @@ export default function Admin() {
         const res = await api.get('/market/latest-date');
         if (cancelled) return;
         if (isOkEnvelope(res.data)) {
-          const d = (res.data.data as { date?: string | null } | null)?.date ?? null;
-          setLatestQuoteDate(d);
+          const payload = res.data.data as { date?: string | null; quoteWriting?: boolean } | null;
+          if (payload?.quoteWriting && payload.date === null) {
+            setQuoteWriting(true);
+            // 保留现有 latestQuoteDate，不覆盖
+          } else {
+            setQuoteWriting(false);
+            setLatestQuoteDate(payload?.date ?? null);
+          }
         }
       } catch {
         // ignore
@@ -92,7 +100,10 @@ export default function Admin() {
     <div style={pageContainerStyle}>
       <h1 style={titleStyle}>管理员面板</h1>
       {latestQuoteDate && (
-        <div style={{ fontSize: 13, color: '#666', marginBottom: 8 }}>最新行情日期：{latestQuoteDate}</div>
+        <div style={{ fontSize: 13, color: '#666', marginBottom: 8 }}>
+          最新行情日期：{latestQuoteDate}
+          {quoteWriting && '（行情更新中…）'}
+        </div>
       )}
 
       {/* 分区导航：窄屏自动换行，键盘可 Tab 遍历 */}

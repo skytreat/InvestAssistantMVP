@@ -211,6 +211,10 @@ export default function Kline() {
   const [loadSeq, setLoadSeq] = useState(0);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  /** 行情写窗口（tdx2db 正在写库）—— K线请求失败时保留已有数据并轻量提示 */
+  const [quoteWritingNotice, setQuoteWritingNotice] = useState<string | null>(null);
+  /** 当前 rawBars 所属标的（写窗口失败时只有同标的才保留，避免串标的） */
+  const loadedSymbolRef = useRef<string | null>(null);
 
   /**
    * URL 里的 `?symbol=` 变化（从标的详情 Modal 跳进来）→ 同步到输入框与当前标的
@@ -302,8 +306,32 @@ export default function Kline() {
         setSignals(signalMarkers);
         setTrades(tradeMarkers);
         setLoadSeq((n) => n + 1);
+        loadedSymbolRef.current = target;
+        setQuoteWritingNotice(null);
       } catch (e) {
-        setErr('请求失败: ' + extractErrorMessageOrErrorMessage(e));
+        const message = extractErrorMessageOrErrorMessage(e);
+        let writing = false;
+        try {
+          const statusRes = await api.get('/market/latest-date');
+          const payload = statusRes.data as unknown as {
+            data?: { date?: string | null; quoteWriting?: boolean };
+          } | null;
+          writing = payload?.data?.quoteWriting === true;
+        } catch {
+          writing = false;
+        }
+        if (writing) {
+          setQuoteWritingNotice('行情更新中，K线详情更新后可查看');
+          setErr(null);
+          if (loadedSymbolRef.current !== target) {
+            setRawBars([]);
+            setSignals([]);
+            setTrades([]);
+          }
+          return;
+        }
+        setQuoteWritingNotice(null);
+        setErr('请求失败: ' + message);
         setRawBars([]);
         setSignals([]);
         setTrades([]);
@@ -677,6 +705,11 @@ export default function Kline() {
             {err}
           </span>
         )}
+        {quoteWritingNotice && (
+          <span data-testid="kline-quote-writing" style={{ color: COLORS.warning, fontSize: TYPO.smallSize }}>
+            {quoteWritingNotice}
+          </span>
+        )}
         {bars.length > 0 && (
           <span style={{ color: COLORS.textTertiary, fontSize: TYPO.smallSize }}>
             {bars.length} 根K线 · {rangeText}
@@ -727,7 +760,7 @@ export default function Kline() {
           <Spinner label="加载 K 线..." />
         ) : (
           <div style={{ color: COLORS.textFaint, padding: 40, textAlign: 'center' }}>
-            {err ? '暂无 K 线数据' : '输入股票代码后点击「加载」获取K线数据'}
+            {err ? '暂无 K 线数据' : (quoteWritingNotice ?? '输入股票代码后点击「加载」获取K线数据')}
           </div>
         )
       ) : (

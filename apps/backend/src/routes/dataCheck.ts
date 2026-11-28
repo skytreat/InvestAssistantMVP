@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { ConfigStore } from '../config/configStore.js';
 
 import { getLatestMarketSnapshot, resolveLatestQuoteDate } from '../services/marketData.js';
+import { isDuckDBWriting } from '../db/duckdb.js';
 import { CHECK_IDS, CHECK_NAMES } from '../services/validator.js';
 import { ok, fail } from '../lib/envelope.js';
 import { defaultMessage } from '../lib/errorMessages.js';
@@ -165,11 +166,29 @@ export async function registerDataCheckRoutes(app: FastifyInstance) {
   });
 
   // 全市场最新行情交易日（轻量：只取 MAX(date)）
+  //
+  // 🔴 写窗口语义（tdx2db 正在写库 / Node 主动触发补跑）：
+  //   - DuckDB 让锁后 `resolveLatestQuoteDate()` 会走 catch 返回 `null`（**不抛**），
+  //     原实现把它包成 502 DB_UNAVAILABLE ⇒ 前端清掉已展示的「最新行情日期」并报错。
+  //   - 但写窗口是**预期内的瞬态**（通常 < 85 分钟），库里**已有**上一个完整行情日。
+  //     前端只应提示「行情更新中」，不该白屏 / 报错。
+  //   ⇒ 端点在写窗口下**不返回 502**，而是 `ok({ date: null, quoteWriting: true })`，
+  //     让前端保留既有数据并显示轻量提示。
+  //   - 非写窗口下的真实 DB 故障（表缺失 / 文件损坏）仍走 502。
   app.get('/api/market/latest-date', async (_request, reply) => {
+    const quoteWriting = isDuckDBWriting();
     try {
       const date = await resolveLatestQuoteDate();
-      return reply.send(ok({ date }));
+      // 写窗口下 date 可能为 null（DuckDB 已让锁）—— 这是**正常**的，不视为错误。
+      if (date === null && quoteWriting) {
+        return reply.send(ok({ date: null, quoteWriting: true }));
+      }
+      return reply.send(ok({ date, quoteWriting }));
     } catch (err) {
+      // 写窗口内查询被拒绝（getInstance 抛错）也按「正常」处理，不 502。
+      if (quoteWriting) {
+        return reply.send(ok({ date: null, quoteWriting: true }));
+      }
       return reply
         .code(502)
         .send(fail(502, 'DB_UNAVAILABLE', 'DuckDB 不可用（需要先在服务器上执行 tdx2db init）'));

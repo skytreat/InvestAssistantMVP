@@ -293,6 +293,8 @@ export default function Dashboard() {
 
   const [positions, setPositions] = useState<Position[]>([]);
   const [latestQuoteDate, setLatestQuoteDate] = useState<string | null>(null);
+  /** 行情写窗口（tdx2db 正在写库）—— true 时即使 date 为 null 也**不报错**，只提示「更新中」 */
+  const [quoteWriting, setQuoteWriting] = useState(false);
   const [posSummary, setPosSummary] = useState<PositionSummary | null>(null);
   const [posLoading, setPosLoading] = useState(false);
   const [posError, setPosError] = useState<string | null>(null);
@@ -365,11 +367,19 @@ export default function Dashboard() {
         const res = await api.get('/market/latest-date');
         if (cancelled) return;
         if (isOkEnvelope(res.data)) {
-          const d = (res.data.data as { date?: string | null } | null)?.date ?? null;
-          setLatestQuoteDate(d);
+          const payload = res.data.data as { date?: string | null; quoteWriting?: boolean } | null;
+          // ⚠️ 写窗口（quoteWriting=true）下 date 可能为 null —— **保留已缓存的行情日不清空**，
+          //    只把写窗口标志记下供下方轻量提示用（见 JSX 渲染处）。
+          if (payload?.quoteWriting && payload.date === null) {
+            setQuoteWriting(true);
+            // 保留现有 latestQuoteDate，不覆盖
+          } else {
+            setQuoteWriting(false);
+            setLatestQuoteDate(payload?.date ?? null);
+          }
         }
       } catch {
-        // ignore
+        // ignore —— 写窗口下后端已不 502，正常路径不会进这里
       }
     })();
     return () => {
@@ -711,7 +721,10 @@ export default function Dashboard() {
       <div style={pageContainerStyle}>
         <h1 style={titleStyle}>仪表盘</h1>
         {latestQuoteDate && (
-          <div style={{ fontSize: 13, color: '#666', marginBottom: 8 }}>最新行情日期：{latestQuoteDate}</div>
+          <div style={{ fontSize: 13, color: '#666', marginBottom: 8 }}>
+            最新行情日期：{latestQuoteDate}
+            {quoteWriting && '（行情更新中…）'}
+          </div>
         )}
         <SystemAlertBanner messages={systemAlertMessages} />
 

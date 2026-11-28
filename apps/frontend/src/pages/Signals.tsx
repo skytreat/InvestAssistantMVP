@@ -283,6 +283,8 @@ export default function Signals() {
    *    （与 Dashboard / Admin 同款），只做展示，不参与任何筛选或默认日期解析。
    */
   const [marketQuoteDate, setMarketQuoteDate] = useState<string | null>(null);
+  /** 行情写窗口（tdx2db 正在写库）—— true 时 date 可能为 null，保留既有值并显示「更新中」 */
+  const [quoteWriting, setQuoteWriting] = useState(false);
 
   // ── F3：今日 Top 5 摘要区 ────────────────────────────────────────
   /** 摘要区数据（后端强制单日 + 按 强>中>弱>未分级 + 强度降序 的前 5 条）*/
@@ -486,8 +488,15 @@ export default function Signals() {
       try {
         const res = await api.get('/market/latest-date');
         if (cancelled || !isOkEnvelope(res.data)) return;
-        const raw = (res.data.data as { date?: string | null } | null)?.date ?? null;
-        setMarketQuoteDate(typeof raw === 'string' ? raw : null);
+        const payload = res.data.data as { date?: string | null; quoteWriting?: boolean } | null;
+        // ⚠️ 写窗口（quoteWriting=true）下 date 可能为 null —— **保留已缓存的行情日不清空**，
+        //    只把写窗口标志记下供旁注用（见 JSX 渲染处）。
+        if (payload?.quoteWriting && payload.date === null) {
+          setQuoteWriting(true);
+        } else {
+          setQuoteWriting(false);
+          setMarketQuoteDate(typeof payload?.date === 'string' ? payload.date : null);
+        }
       } catch {
         // 旁注是辅助信息，取不到就不显示，不影响主流程
       }
@@ -1217,12 +1226,14 @@ export default function Signals() {
               >
                 当前展示日 <b>{resolvedDate}</b>（{dateSourceLabel}）
                 {marketQuoteDate && marketQuoteDate !== resolvedDate
-                  ? ` · 行情最新 ${marketQuoteDate}（默认优先取「最近有信号日」，可能早于行情最新日）`
-                  : resolvedSource === 'quote'
-                    ? ' · 尚无策略信号，取行情最新日'
-                    : resolvedSource === 'today'
-                      ? ' · 行情库暂不可用'
-                      : ''}
+                  ? ` · 行情最新 ${marketQuoteDate}${quoteWriting ? '（行情更新中…）' : ''}（默认优先取「最近有信号日」，可能早于行情最新日）`
+                  : quoteWriting
+                    ? ' · 行情更新中…'
+                    : resolvedSource === 'quote'
+                      ? ' · 尚无策略信号，取行情最新日'
+                      : resolvedSource === 'today'
+                        ? ' · 行情库暂不可用'
+                        : ''}
               </div>
             ) : (
               <div
