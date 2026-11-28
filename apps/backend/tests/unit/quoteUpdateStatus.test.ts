@@ -116,6 +116,20 @@ describe('T105 行情更新结果归集', () => {
     expect(status.durationSec).toBe(32 * 60);
   });
 
+  it('17:00 更新耗时 70 分钟（含一次自动重试）仍属本轮', () => {
+    const status = classifyTdx2dbStatus(
+      parseSystemctlShow(
+        show({
+          ExecMainStartTimestamp: 'Fri 2026-10-23 17:00:02 UTC',
+          ExecMainExitTimestamp: 'Fri 2026-10-23 18:10:02 UTC',
+        }),
+      ),
+      Date.parse('2026-10-23T18:10:10Z'),
+    );
+    expect(status.state).toBe('SUCCESS');
+    expect(status.durationSec).toBe(70 * 60);
+  });
+
   it('无任何运行记录 → NOT_RUN', () => {
     const status = classifyTdx2dbStatus(
       parseSystemctlShow(
