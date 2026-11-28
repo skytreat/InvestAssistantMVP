@@ -129,6 +129,9 @@ BACKUP_DIR=/opt/invol/IA_Prod/backup
 # WECOM_WEBHOOK_URL=https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxxxxxx
 # ALERT_ENABLED=true
 # ALERT_TIMEOUT_MS=5000
+# 告警发送失败时的重试（默认 3 次，间隔 1000ms）
+# ALERT_RETRY_ATTEMPTS=3
+# ALERT_RETRY_DELAY_MS=1000
 
 # Fastify 固定监听 127.0.0.1，仅端口可改
 PORT=8080
@@ -239,14 +242,33 @@ sudo journalctl -u tdx2db.service -f
 `tdx2db.service` 在写库前后创建/删除 `/opt/invol/IA_Prod/.tdx2db-writing`；
 `ExecStopPost` 在 tdx2db 失败时也会清理哨兵，避免 Fastify 永久等待写窗口。
 
+**失败自动重试**：`tdx2db.service` 的 `ExecStart` 是 `/usr/local/bin/tdx2db-run`
+（源文件 `deploy/tdx2db-run.sh`），默认 **2 次尝试、间隔 300 秒**。重试在同一个
+ExecStart 内完成 ⇒ 哨兵在整个重试期间持续存在，17:01 的 Node 校验会等到最终一次
+尝试结束；重试成功则当天的信号/除权/备份继续执行，两次都失败才写
+`tdx2db_update/ERROR` 并推送企业微信。可在 unit 中调整：
+
+```ini
+Environment=TDX2DB_ATTEMPTS=2            # 总尝试次数（含首次）
+Environment=TDX2DB_RETRY_DELAY_SEC=300   # 失败后的等待秒数
+Environment=TDX2DB_ATTEMPT_TIMEOUT_SEC=1800 # 单次尝试上限，超时按失败处理
+```
+
+> ⚠️ 不要改用 systemd 的 `Restart=on-failure`：它在 `RestartSec` 期间会先删哨兵，
+> Node 可能把「等待重启」误判为本轮已结束而跳过当天链路（ADR-031）。
+
 ### 企业微信失败告警
 
 配置 `WECOM_WEBHOOK_URL` 后，两条路径会推送到企业微信群机器人：
 
 | 触发 | 来源 | 说明 |
 |---|---|---|
-| 行情链路失败 | Fastify 17:01 校验终态 | `UPDATE_FAILED` / `NO_DATA_AFTER_RERUN` / `WAIT_TIMEOUT` / C1-C12 ERROR；仅工作日推送，同一交易日去重 |
+| 行情链路失败 | Fastify 17:01 校验终态（tdx2db 自动重试耗尽后） | `UPDATE_FAILED` / `NO_DATA_AFTER_RERUN` / `WAIT_TIMEOUT` / C1-C12 ERROR；仅工作日推送，同一交易日去重 |
 | Fastify 进程失败 | systemd `OnFailure` | `invest-assistant.service` 最终失败时由 `invest-alert@.service` 调用 `/usr/local/bin/invest-wecom-alert.mjs` |
+
+告警发送本身也会重试：默认 3 次、间隔 1 秒（`ALERT_RETRY_ATTEMPTS` /
+`ALERT_RETRY_DELAY_MS`）；全部失败才写 `alert/ERROR` 日志，且不占用当天去重名额，
+后续阶段仍可再次推送。
 
 ```bash
 # 手动验证 webhook（不要把真实 URL 写进 shell 历史）
@@ -281,7 +303,7 @@ sudo journalctl -u caddy -f
 > （SQLite 的 `datetime('now','localtime')` 依赖它）。
 
 ```text
-17:00（北京时间）systemd timer -> tdx2db 增量更新 DuckDB
+17:00（北京时间）systemd timer -> tdx2db 增量更新 DuckDB（失败自动重试 1 次）
 17:01（北京时间）Fastify cron -> 读取 tdx2db 结果并写 system_log，然后 C1-C12 数据校验
 17:02（北京时间）Fastify cron -> 插件信号生成（依赖 DuckDB）
 17:03（北京时间）Fastify cron -> 除权事件同步
@@ -291,18 +313,19 @@ sudo journalctl -u caddy -f
 Fastify 在 17:00 窗口内检测到哨兵后会释放 DuckDB 读连接；外部写完成后惰性重建。
 Node 自己触发补跑时走 `rerunQuoteUpdate()` 的主动让锁路径（ADR-012）。
 
-> **等待写窗口**：17:01 校验会轮询 `.tdx2db-writing`，默认最长等待 **35 分钟**
-> （`tdx2db.service` 的 `TimeoutStartSec=1800` + 5 分钟余量；可用
+> **等待写窗口**：17:01 校验会轮询 `.tdx2db-writing`，默认最长等待 **85 分钟**
+> （`tdx2db.service` 的 `TimeoutStartSec=4500` = 75 分钟，覆盖「2 次尝试 × 30 分钟
+> + 5 分钟重试间隔 + ExecStartPre」，再留 10 分钟余量；可用
 > `TDX2DB_SENTINEL_WAIT_MS` 覆盖）。后三段通过串行队列等待前一段完成，
 > 因此 tdx2db 即使运行 10+ 分钟，四段也会在更新结束后按
 > 「校验 → 信号 → 除权 → 备份」执行，而不是在 17:01-17:05 各自撞写窗口。
 
 **更新结果可见性（T105/T106）**：17:01 会执行 `systemctl show tdx2db.service`，把
 `Result` / `ExecMainStatus` / 起止时间写入 `system_log`（`log_type=tdx2db_update`）。
-失败或未触发时校验会跳过，但会写 `datacheck/ERROR`，不会再出现「无数据却 ERROR=0 WARN=0」。
+两次尝试都失败或未触发时校验会跳过，但会写 `datacheck/ERROR`，不会再出现「无数据却 ERROR=0 WARN=0」。
 若更新状态为成功但当日无数据，会先自动补跑一次；补跑后仍无数据才判 ERROR。
 管理端 Dashboard 在 admin 登录后会显示当日 ERROR 红色横幅；配置 `WECOM_WEBHOOK_URL`
-后同一终态还会推送到企业微信（见「企业微信失败告警」）。
+后重试耗尽后的终态还会推送到企业微信（见「企业微信失败告警」）。
 
 ## CD（每日定时部署）
 

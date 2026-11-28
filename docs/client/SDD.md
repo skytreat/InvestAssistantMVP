@@ -2633,15 +2633,23 @@ User=invol
 Group=invol
 WorkingDirectory=/opt/invol/IA_Prod
 UMask=0077
-TimeoutStartSec=1800
-ExecStartPre=/bin/sh -c 'echo $$ > /opt/invol/IA_Prod/.tdx2db-writing'
-ExecStart=/usr/local/bin/tdx2db cron --dburi 'duckdb:///opt/invol/IA_Prod/quotes.duckdb'
+# 2026-11-28 ADR-031：重试在 ExecStart 包装脚本内完成，哨兵在重试期间不消失。
+# 预算 = ExecStartPre 5s + 2 次 × 30min + 5min 间隔 = 65min，再留 10min 余量。
+TimeoutStartSec=4500
+Environment=TDX2DB_BIN=/usr/local/bin/tdx2db
+Environment=TDX2DB_DBURI=duckdb:///opt/invol/IA_Prod/quotes.duckdb
+Environment=TDX2DB_ATTEMPTS=2
+Environment=TDX2DB_RETRY_DELAY_SEC=300
+Environment=TDX2DB_ATTEMPT_TIMEOUT_SEC=1800
+ExecStartPre=/bin/sh -c 'echo $$ > /opt/invol/IA_Prod/.tdx2db-writing && sleep 5'
+ExecStart=/usr/local/bin/tdx2db-run
 ExecStartPost=/bin/rm -f /opt/invol/IA_Prod/.tdx2db-writing
 ExecStopPost=-/bin/rm -f /opt/invol/IA_Prod/.tdx2db-writing
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=tdx2db
-# systemd timer 不自动重试，tdx2db 内部有容错机制
+# 重试由 wrapper 在 ExecStart 内完成；不要改用 systemd Restart=on-failure，
+# 否则 RestartSec 期间 ExecStopPost 会删哨兵，17:01 可能误判本轮已结束（ADR-031）。
 
 [Install]
 WantedBy=multi-user.target

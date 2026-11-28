@@ -568,8 +568,9 @@ async function checkC7(tradeDate: string): Promise<CheckSummary> {
 // ⚠️ 阈值 120s → 1200s（ADR-023，2026-11-13）：生产实测全市场日线更新耗时
 //    **571s**（17:00:07 → 17:09:38），原 120s 阈值 ⇒ **每天必 WARN**，
 //    且 C8 是 Requirements §7.1 的硬口径 ⇒ 阈值本身与现实不符。
-//    新值取 1200s（20 分钟）：≈ 实测的 2.1 倍留余量，且**早于** systemd oneshot
-//    的 `TimeoutStartSec=1800`（超 30 分钟会被 unit 直接杀掉 ⇒ 那才是真故障）。
+//    新值取 1200s（20 分钟）：≈ 实测的 2.1 倍留余量。C8 仍按单次行情更新的
+//    1200s 口径；2026-11-28 起 unit 的 TimeoutStartSec=4500 覆盖自动重试，
+//    重试日总耗时超过 1200s 会 WARN（提示当天发生过重试，属预期）。
 // ─────────────────────────────────────────────────────────────────
 
 async function checkC8(tradeDate: string): Promise<CheckSummary> {

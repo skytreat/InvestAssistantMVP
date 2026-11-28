@@ -40,11 +40,13 @@ export const CRON_TIMEZONE = 'Asia/Shanghai';
 /**
  * 等待 tdx2db 写窗口结束的最长时间。
  *
- * `deploy/tdx2db.service` 的 `TimeoutStartSec=1800`（30 分钟），这里再留 5 分钟余量。
+ * `deploy/tdx2db.service` 的 `TimeoutStartSec=4500`（75 分钟）覆盖了
+ * 「2 次尝试 × 30 分钟 + 5 分钟重试间隔 + 5 秒 ExecStartPre」，这里再留 10 分钟余量。
  * 17:01 的校验不能只等 120s —— 2026-10-28 生产实测 tdx2db 跑了 10 分 50 秒，
  * 120s 等待必然超时，导致当天 `tdx2db_update` 成功日志缺失、信号/除权段在写窗口内报错。
+ * 2026-11-26 上游 `tdx.com.cn` 连接被拒，新增重试后窗口必须覆盖整个重试过程。
  */
-const DEFAULT_QUOTE_UPDATE_WAIT_MS = 65 * 60_000;
+const DEFAULT_QUOTE_UPDATE_WAIT_MS = 85 * 60_000;
 
 /**
  * 轮询哨兵直到 tdx2db 写窗口结束。
@@ -152,7 +154,7 @@ async function notifyQuoteChainFailure(date: string, action: string, lines: stri
  */
 export async function runScheduledDatacheck(): Promise<ScheduledDatacheckResult> {
   // 方向 A（ADR-012 §2.1）：外部写进程正在写库时，先等它写完再校验。
-  // 等待窗口必须覆盖 tdx2db 的 TimeoutStartSec=1800，不能沿用旧的 120s。
+  // 等待窗口必须覆盖 tdx2db 的 TimeoutStartSec=4500（含 1 次自动重试），不能沿用旧的 120s。
   const wait = await waitForQuoteUpdateWindow(() => {
     writeSystemLog({
       logType: 'datacheck',
@@ -368,7 +370,7 @@ export function registerCronJobs(app: FastifyInstance): void {
    *   - 后三段执行前再检查一次哨兵（防进程在 17:01 后重启 / 管理员手动补跑）。
    *
    * `pipelineBlocked` 表示当天写窗口未在等待上限内结束；一旦置位，当天剩余段全部跳过，
-   * 避免四段各等 35 分钟。次日的校验段开始时重置。
+   * 避免四段各等 85 分钟。次日的校验段开始时重置。
    */
   let pipelineTail: Promise<void> = Promise.resolve();
   let pipelineBlocked = false;

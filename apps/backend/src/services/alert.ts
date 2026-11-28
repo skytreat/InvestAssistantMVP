@@ -11,6 +11,8 @@ import { writeSystemLog } from './logger.js';
 
 export const ALERT_LOG_TYPE = 'alert';
 const DEFAULT_TIMEOUT_MS = 5_000;
+const DEFAULT_RETRY_ATTEMPTS = 3;
+const DEFAULT_RETRY_DELAY_MS = 1_000;
 const MAX_TEXT_BYTES = 2_000;
 
 export interface WecomAlertInput {
@@ -34,6 +36,10 @@ export interface AlertSendResult {
 export interface SendWecomAlertDeps {
   fetchFn?: typeof fetch;
   timeoutMs?: number;
+  /** 发送尝试次数（含首次），默认读 ALERT_RETRY_ATTEMPTS 或 3 */
+  retryAttempts?: number;
+  /** 两次尝试之间的等待毫秒数，默认读 ALERT_RETRY_DELAY_MS 或 1000 */
+  retryDelayMs?: number;
 }
 
 const sentKeys = new Set<string>();
@@ -147,25 +153,54 @@ export async function sendWecomAlert(
     deps.timeoutMs ??
     (Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : DEFAULT_TIMEOUT_MS);
 
-  try {
-    const fetchFn = deps.fetchFn ?? fetch;
-    const res = await fetchFn(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildWecomPayload(input)),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const body = (await res.json().catch(() => null)) as { errcode?: number; errmsg?: string } | null;
-    if (!res.ok || body?.errcode !== 0) {
-      throw new Error(
-        `企业微信返回异常: http=${res.status} errcode=${body?.errcode ?? 'unknown'} errmsg=${body?.errmsg ?? ''}`,
-      );
+  const configuredAttempts = Number(getEnv('ALERT_RETRY_ATTEMPTS') ?? DEFAULT_RETRY_ATTEMPTS);
+  const retryAttempts = Math.max(
+    1,
+    deps.retryAttempts ??
+      (Number.isInteger(configuredAttempts) && configuredAttempts >= 1
+        ? configuredAttempts
+        : DEFAULT_RETRY_ATTEMPTS),
+  );
+
+  const configuredDelay = Number(getEnv('ALERT_RETRY_DELAY_MS') ?? DEFAULT_RETRY_DELAY_MS);
+  const retryDelayMs = Math.max(
+    0,
+    deps.retryDelayMs ??
+      (Number.isFinite(configuredDelay) && configuredDelay >= 0 ? configuredDelay : DEFAULT_RETRY_DELAY_MS),
+  );
+
+  const fetchFn = deps.fetchFn ?? fetch;
+  let lastErr: unknown;
+
+  for (let attempt = 1; attempt <= retryAttempts; attempt++) {
+    try {
+      const res = await fetchFn(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildWecomPayload(input)),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const body = (await res.json().catch(() => null)) as { errcode?: number; errmsg?: string } | null;
+      if (!res.ok || body?.errcode !== 0) {
+        throw new Error(
+          `企业微信返回异常: http=${res.status} errcode=${body?.errcode ?? 'unknown'} errmsg=${body?.errmsg ?? ''}`,
+        );
+      }
+      return { sent: true, reason: 'SENT' };
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retryAttempts) {
+        await new Promise((r) => setTimeout(r, retryDelayMs));
+      }
     }
-    return { sent: true, reason: 'SENT' };
-  } catch (err) {
-    // 失败不占用当天的去重名额：后续阶段（如补跑终态）还有机会再推一次
-    sentKeys.delete(dedupeKey);
-    logAlertFailure('企业微信告警发送失败', err instanceof Error ? err.message : String(err));
-    return { sent: false, reason: 'SEND_FAILED' };
   }
+
+  // 全部尝试失败才释放去重名额：后续阶段（如补跑终态）还有机会再推一次
+  sentKeys.delete(dedupeKey);
+  const attemptsText = retryAttempts > 1 ? `（已尝试 ${retryAttempts} 次）` : '';
+  logAlertFailure(
+    `企业微信告警发送失败${attemptsText}`,
+    lastErr instanceof Error ? lastErr.message : String(lastErr),
+  );
+  return { sent: false, reason: 'SEND_FAILED' };
 }

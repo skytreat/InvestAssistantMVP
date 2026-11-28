@@ -31,6 +31,8 @@ beforeEach(() => {
   vi.mocked(loggerNs.writeSystemLog).mockReset();
   vi.stubEnv('WECOM_WEBHOOK_URL', WEBHOOK_URL);
   vi.stubEnv('ALERT_ENABLED', 'true');
+  vi.stubEnv('ALERT_RETRY_ATTEMPTS', '3');
+  vi.stubEnv('ALERT_RETRY_DELAY_MS', '0');
 });
 
 afterEach(() => {
@@ -186,5 +188,53 @@ describe('alert · 企业微信告警', () => {
     expect(second).toEqual({ sent: true, reason: 'SENT' });
     const log = vi.mocked(loggerNs.writeSystemLog).mock.calls[0][0];
     expect(log.detail).not.toContain('test-secret');
+  });
+
+  it('首次发送失败后自动重试成功 → SENT，且只调用两次 fetch', async () => {
+    const fetchFn = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('temporary network error'))
+      .mockResolvedValueOnce(jsonResponse({ errcode: 0, errmsg: 'ok' })) as unknown as typeof fetch;
+
+    const result = await sendWecomAlert(
+      { date: '2026-11-12', kind: 'k', title: 'T', lines: [] },
+      { fetchFn, retryAttempts: 3, retryDelayMs: 0 },
+    );
+
+    expect(result).toEqual({ sent: true, reason: 'SENT' });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(loggerNs.writeSystemLog).not.toHaveBeenCalled();
+  });
+
+  it('连续失败达到重试上限 → SEND_FAILED，只写一条终态日志', async () => {
+    const fetchFn = vi.fn(async () => {
+      throw new Error('network down');
+    }) as unknown as typeof fetch;
+
+    const result = await sendWecomAlert(
+      { date: '2026-11-12', kind: 'k', title: 'T', lines: [] },
+      { fetchFn, retryAttempts: 3, retryDelayMs: 0 },
+    );
+
+    expect(result).toEqual({ sent: false, reason: 'SEND_FAILED' });
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(loggerNs.writeSystemLog).toHaveBeenCalledTimes(1);
+    const log = vi.mocked(loggerNs.writeSystemLog).mock.calls[0][0];
+    expect(log.message).toContain('已尝试 3 次');
+  });
+
+  it('ALERT_RETRY_ATTEMPTS=1 时只尝试一次', async () => {
+    vi.stubEnv('ALERT_RETRY_ATTEMPTS', '1');
+    const fetchFn = vi.fn(async () => {
+      throw new Error('network down');
+    }) as unknown as typeof fetch;
+
+    const result = await sendWecomAlert(
+      { date: '2026-11-12', kind: 'k', title: 'T', lines: [] },
+      { fetchFn, retryDelayMs: 0 },
+    );
+
+    expect(result).toEqual({ sent: false, reason: 'SEND_FAILED' });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 });
