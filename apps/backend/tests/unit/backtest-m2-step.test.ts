@@ -7,7 +7,7 @@
  * ⚠️ 全部用合成数据，**不读 DuckDB**（M3/M4 重跑期间禁止碰行情主库）。
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { TradingCalendar } from '../../src/services/backtest/calendar.js';
 import {
@@ -168,6 +168,14 @@ const GOLDEN = fileURLToPath(new URL('../fixtures/backtest/s0-paper-step-golden.
 
 /** JSON 往返把 undefined 抹平，同时保留 double 的逐位精度 */
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
+
+// 重新生成 golden（BacktestResult 契约**有意**变更时，如新增指标字段）：
+//   $env:REGEN_S0_GOLDEN='1'; npx vitest run apps/backend/tests/unit/backtest-m2-step.test.ts --config apps/backend/vitest.config.ts
+// 生成后必须 `git diff` 确认只有预期字段变化，再提交 golden 变更。
+if (process.env.REGEN_S0_GOLDEN === '1') {
+  writeFileSync(GOLDEN, JSON.stringify(plain(runBacktest(data as never, request as never)), null, 2) + '\n');
+  console.log(`[REGEN_S0_GOLDEN] 已重写 ${GOLDEN}`);
+}
 
 function freshState(
   overrides: { data?: unknown; strategy?: BacktestRunState['strategy'] } = {},

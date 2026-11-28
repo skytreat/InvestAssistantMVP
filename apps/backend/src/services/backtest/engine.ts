@@ -90,6 +90,8 @@ export interface BacktestRequest {
    * 现金为负时不记息）。研究口径（档 1「闲置现金收益」），不影响 DAS 对齐基线。
    */
   cashInterestRate?: number;
+  /** 年化无风险利率（用于 Sharpe / Sortino；缺省 0） */
+  riskFreeRate?: number;
 }
 
 /** 单日决策留痕（前视探针逐条比对它） */
@@ -755,6 +757,7 @@ export function runBacktest(data: BacktestData, request: BacktestRequest): Backt
   const metrics = computeMetrics(state.equity, state.portfolio.roundTrips, {
     initialEquity: request.initialCash,
     tradedNotional: state.tradedNotional,
+    riskFreeRate: request.riskFreeRate,
   });
 
   return {
