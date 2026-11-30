@@ -156,6 +156,7 @@ export function buildReconcileReport(
         .prepare(
           `SELECT COUNT(*) n FROM broker_trade_record
             WHERE user_id = ? AND broker_code = ? AND is_deleted = 0
+              AND match_status != 'EXCLUDED'
               AND event_type IN (${attrOnlyPh})`,
         )
         .get(userId, brokerCode, ...ATTRIBUTION_ONLY_EVENTS) as { n: number }
@@ -163,21 +164,24 @@ export function buildReconcileReport(
   );
 
   // ② 归因统计（只读，按事件类型累加 cash_flow 绝对值）
-  const catSum = (types: string[]): number => {
+  // 排除跨文件/跨批次冗余（EXCLUDED）的重复行，避免逆回购/分红等归因被双计；
+  // `offExchange` 本身即排除项（EXCLUDED_OFFEXCHANGE/PLACEHOLDER/IGNORE），保持原样。
+  const catSum = (types: string[], excludeExcluded = false): number => {
     const ph = types.map(() => '?').join(',');
+    const statusFilter = excludeExcluded ? " AND match_status != 'EXCLUDED'" : '';
     const r = db
       .prepare(
         `SELECT COALESCE(SUM(ABS(COALESCE(cash_flow, 0))), 0) AS s FROM broker_trade_record
-          WHERE user_id = ? AND broker_code = ? AND is_deleted = 0 AND event_type IN (${ph})`,
+          WHERE user_id = ? AND broker_code = ? AND is_deleted = 0${statusFilter} AND event_type IN (${ph})`,
       )
       .get(userId, brokerCode, ...types) as { s: number };
     return Number(r.s);
   };
-  const repoVal = catSum(['REPO']);
-  const cashLikeEtfVal = catSum(['CASH_LIKE_ETF']);
-  const dividendVal = catSum(['DIVIDEND_CASH']);
+  const repoVal = catSum(['REPO'], true);
+  const cashLikeEtfVal = catSum(['CASH_LIKE_ETF'], true);
+  const dividendVal = catSum(['DIVIDEND_CASH'], true);
   const offExchangeVal = catSum(['EXCLUDED_OFFEXCHANGE', 'PLACEHOLDER', 'IGNORE']);
-  const unknownVal = catSum(['UNKNOWN']);
+  const unknownVal = catSum(['UNKNOWN'], true);
 
   // ③ 回填状态快照（只读：统计 trade_time 填充情况，不落库）
   const totalNeededRow = db
@@ -185,6 +189,7 @@ export function buildReconcileReport(
       `SELECT COUNT(*) n FROM broker_trade_record b
          JOIN broker_import_batch f ON f.id = b.import_batch_id
         WHERE b.user_id = ? AND b.broker_code = ? AND b.is_deleted = 0
+          AND b.match_status != 'EXCLUDED'
           AND f.file_kind = 'settlement' AND b.event_type IN ('TRADE_BUY','TRADE_SELL')`,
     )
     .get(userId, brokerCode) as { n: number };
@@ -193,6 +198,7 @@ export function buildReconcileReport(
       `SELECT COUNT(*) n FROM broker_trade_record b
          JOIN broker_import_batch f ON f.id = b.import_batch_id
         WHERE b.user_id = ? AND b.broker_code = ? AND b.is_deleted = 0
+          AND b.match_status != 'EXCLUDED'
           AND f.file_kind = 'settlement' AND b.event_type IN ('TRADE_BUY','TRADE_SELL')
           AND b.trade_time IS NOT NULL`,
     )
@@ -286,11 +292,11 @@ const DIFF_SELECT_COLUMNS = `b.id, b.event_type, b.raw_event_type, b.asset_code,
 function diffCondition(category: DiffCategory): { sql: string; params: unknown[] } {
   const nonTradePh = NON_TRADE_EVENTS.map(() => '?').join(',');
   const cond: Record<DiffCategory, string> = {
-    repo: "b.event_type = 'REPO'",
-    cashLikeEtf: "b.event_type = 'CASH_LIKE_ETF'",
-    dividend: "b.event_type IN ('DIVIDEND_CASH','DIVIDEND_BONUS')",
+    repo: "b.event_type = 'REPO' AND b.match_status != 'EXCLUDED'",
+    cashLikeEtf: "b.event_type = 'CASH_LIKE_ETF' AND b.match_status != 'EXCLUDED'",
+    dividend: "b.event_type IN ('DIVIDEND_CASH','DIVIDEND_BONUS') AND b.match_status != 'EXCLUDED'",
     offExchange: "b.event_type IN ('EXCLUDED_OFFEXCHANGE','PLACEHOLDER','IGNORE')",
-    unknown: "b.event_type = 'UNKNOWN'",
+    unknown: "b.event_type = 'UNKNOWN' AND b.match_status != 'EXCLUDED'",
     unmatched:
       "(b.match_status IN ('MISSING','FUZZY') AND b.event_type IN ('TRADE_BUY','TRADE_SELL','FUND_SUBSCRIBE','FUND_REDEEM'))",
     nonTrade: `(b.match_status IN ('MISSING','FUZZY') AND b.event_type IN (${nonTradePh}))`,

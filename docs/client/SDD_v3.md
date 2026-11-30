@@ -377,6 +377,30 @@ type BrokerEventType =
 **「标的名称」不得用作键** —— 实测同一标的存在多个名称变体
 （`159530 机器人ETF易方达` 与 `159530 机器人E`）。
 
+#### 5.2.1 同类型文件跨批次去重（V3.3 增量）
+
+「成交 ↔ 交割单」去重之外，**同一 `file_kind` 的多个导出批次之间**也做去重，防止重叠导出窗口（如 11/01–11/11 与 11/02–11/27）造成同一笔被重复提示补录。
+
+- **键**：`file_kind + event_type + 标的 + 日期 + 时间 + 方向 + 价格 + 数量`
+  （时间按 `HH:MM:SS` 归一，日期按 `YYYY-MM-DD` 归一；方向沿用事件语义，不按资金符号）
+- **保留规则**：每键取各批次「原始条数」（含去重已标 `EXCLUDED` 的行）的最大值，按 `import_batch_id` 升序保留该总数；超出部分标 `EXCLUDED`（`exclude_reason = 跨文件冗余导出（跨批次重复，保留前序批次）`）
+- **同批次内**相同内容**不折叠**（真实分笔全保留）；不同价 / 量 / 方向 / 事件类型互不折叠
+- **幂等**：重跑时已排除行仍计入原始条数，`crossBatchMarked = 0`
+
+被标 `EXCLUDED` 的跨批次重复行须从以下统计中排除：`nonReconciled`、`repo/cashLikeEtf/dividend/unknown` 归因求与下钻、`timeBackfill` 应回填数、交割单资金校验；`offExchange` 分类保持不变。
+
+#### 5.2.2 L0 系统层精确匹配（`syncSystemMatches`）
+
+事实行与既有 `user_trade_record` 的匹配，命中即不再提示补录：
+
+- **精确匹配**：成交族（`TRADE_BUY/SELL`、`FUND_SUBSCRIBE/REDEEM`）按 `标的 + 日期 + 时间 + 方向族 + 价格 + 数量` 与业务层 1:1 计数配对；
+  - 方向族：`TRADE_BUY / FUND_SUBSCRIBE` ↔ `buy/add`；`TRADE_SELL / FUND_REDEEM` ↔ `reduce/clear`
+  - 已被其他活动事实行关联的业务记录视为**已占用**，不再重复关联
+  - 命中写 `match_status='MATCHED'`、`match_confidence='L0'`、`matched_trade_record_id=业务记录 id`
+- **兜底匹配**：交割单 `MISSING` 行按 `标的 + 日期` 命中既有业务记录（仅 `MATCHED` / `L0`，不写 `matched_trade_record_id`），保持 T124 原有行为
+
+`/api/broker-reconcile/run` 与三个导入确认路由统一执行：`去重 → 回填 → L0 精确匹配 → 出报告`。
+
 ### 5.3 成交时间回填
 
 交割单缺成交时间时，用同券商的成交流水回填。

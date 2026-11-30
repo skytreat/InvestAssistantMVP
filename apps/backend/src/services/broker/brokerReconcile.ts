@@ -14,6 +14,7 @@ export interface DedupeResult {
   redundantMarked: number; // 跨文件冗余（被标 EXCLUDED 的成交侧行）
   splitGroups: number; // 真实分笔组数（全保留）
   groups: number;
+  crossBatchMarked: number; // 同 file_kind 跨批次冗余（被标 EXCLUDED 的行）
 }
 
 export interface BackfillResult {
@@ -76,6 +77,46 @@ function toTimeMs(d: string): number {
   const m = /^(\d{4})-?(\d{2})-?(\d{2})/.exec(d);
   if (!m) return NaN;
   return Date.UTC(+m[1], +m[2] - 1, +m[3]);
+}
+
+/** 日期归一化：YYYYMMDD → YYYY-MM-DD（两种文件格式并存，匹配前必须统一） */
+function normDate(d: string): string {
+  return d.includes('-') ? d : `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
+}
+
+/** 成交时间归一化（与 brokerConfirm.normalizeTime 同规则；无效值回退原字符串，避免不同脏值被合并） */
+function normalizeTimeKey(t: string | null | undefined): string {
+  const s = (t ?? '').trim();
+  if (!s) return '';
+  let m = /^(\d{1,2}):(\d{2}):(\d{2})$/.exec(s);
+  if (m) {
+    const h = Number(m[1]);
+    if (h < 24 && Number(m[2]) < 60 && Number(m[3]) < 60) {
+      return `${String(h).padStart(2, '0')}:${m[2]}:${m[3]}`;
+    }
+    return s;
+  }
+  m = /^(\d{1,2}):(\d{2})$/.exec(s);
+  if (m) {
+    const h = Number(m[1]);
+    if (h < 24 && Number(m[2]) < 60) return `${String(h).padStart(2, '0')}:${m[2]}:00`;
+    return s;
+  }
+  m = /^(\d{2})(\d{2})(\d{2})$/.exec(s) ?? /^(\d)(\d{2})(\d{2})$/.exec(s);
+  if (m) {
+    const h = Number(m[1]);
+    if (h < 24 && Number(m[2]) < 60 && Number(m[3]) < 60) {
+      return `${String(h).padStart(2, '0')}:${m[2]}:${m[3]}`;
+    }
+  }
+  return s;
+}
+
+/** 数值归一化（6 位小数，避免 10 与 10.0 等浮点形态差异） */
+function normNum(v: number | null | undefined): string {
+  if (v == null) return '';
+  const n = Number(v);
+  return Number.isFinite(n) ? n.toFixed(6) : '';
 }
 
 function loadRows(db: Database.Database, userId: number, brokerCode: string): FactRow[] {
@@ -150,7 +191,71 @@ export function dedupeAcrossFiles(db: Database.Database, userId: number, brokerC
   });
   run();
 
-  return { redundantMarked, splitGroups, groups: subgroups.size };
+  // 第二趟：同 file_kind 跨批次去重（重叠导出窗口）
+  // 保留规则 = 每键「各批次原始条数」的最大值（含去重已标 EXCLUDED 的行），按批次升序保留；
+  // 幂等：重跑时去重排除行仍计入原始条数，不会把真实分笔继续误删。
+  const DEDUPE_REASON_PREFIX = '跨文件冗余导出';
+  const allRows = loadRows(db, userId, brokerCode).filter((r) => r.asset_code && r.trade_date);
+  const keyData = new Map<string, { original: Map<number, number>; active: Map<number, FactRow[]> }>();
+  for (const r of allRows) {
+    const isDedupeExcluded =
+      r.match_status === 'EXCLUDED' && r.exclude_reason?.startsWith(DEDUPE_REASON_PREFIX);
+    if (r.match_status === 'EXCLUDED' && !isDedupeExcluded) continue; // 场外/占位等其他排除原因不参与
+    const key = [
+      r.file_kind,
+      r.event_type,
+      r.asset_code,
+      normDate(r.trade_date!),
+      normalizeTimeKey(r.trade_time),
+      directionOf(r.event_type, r.raw_event_type),
+      normNum(r.price),
+      normNum(r.quantity),
+    ].join('|');
+    let kd = keyData.get(key);
+    if (!kd) {
+      kd = { original: new Map(), active: new Map() };
+      keyData.set(key, kd);
+    }
+    const batchId = r.import_batch_id;
+    kd.original.set(batchId, (kd.original.get(batchId) ?? 0) + 1);
+    if (r.match_status !== 'EXCLUDED') {
+      const arr = kd.active.get(batchId);
+      if (arr) arr.push(r);
+      else kd.active.set(batchId, [r]);
+    }
+  }
+
+  const markCrossBatch = db.prepare(
+    `UPDATE broker_trade_record SET match_status = 'EXCLUDED', exclude_reason = ? WHERE id = ? AND user_id = ?`,
+  );
+  let crossBatchMarked = 0;
+  const runCrossBatch = db.transaction(() => {
+    for (const { original, active } of keyData.values()) {
+      const maxOriginal = Math.max(...[...original.values()]);
+      const totalOriginal = [...original.values()].reduce((s, n) => s + n, 0);
+      if (totalOriginal <= 1) continue; // 全批次合计 ≤1 行，无跨批次冗余
+      let activeKept = 0;
+      for (const batchId of [...original.keys()].sort((a, b) => a - b)) {
+        const origCount = original.get(batchId) ?? 0;
+        const activeRows = active.get(batchId) ?? [];
+        const keep = Math.min(origCount, Math.max(0, maxOriginal - activeKept));
+        const markCount = activeRows.length - keep;
+        if (markCount > 0) {
+          const sorted = [...activeRows].sort(
+            (a, b) => (a.source_row_no ?? 0) - (b.source_row_no ?? 0) || a.id - b.id,
+          );
+          for (let i = activeRows.length - markCount; i < activeRows.length; i++) {
+            markCrossBatch.run(`${DEDUPE_REASON_PREFIX}（跨批次重复，保留前序批次）`, sorted[i].id, userId);
+            crossBatchMarked++;
+          }
+        }
+        activeKept += keep;
+      }
+    }
+  });
+  runCrossBatch();
+
+  return { redundantMarked, splitGroups, groups: subgroups.size, crossBatchMarked };
 }
 
 /**
@@ -173,10 +278,6 @@ export function backfillTradeTime(
   let totalNeeded = 0;
   let matched = 0;
   let lowConfidence = 0;
-
-  // 日期归一化：YYYYMMDD → YYYY-MM-DD（两种文件格式并存，匹配前必须统一）
-  const normDate = (d: string): string =>
-    d.includes('-') ? d : `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
 
   // L1：稳定标识（当前实现：同（标的,日期,价,量）且成交流水侧已有时间 ⇒ 视为标识匹配命中，
   //     记 L1；完整「成交编号=合同序号」通道待映射模板把 tradeId 固化后升级（V3-B 登记）
@@ -208,6 +309,8 @@ export function backfillTradeTime(
 
   const run = db.transaction(() => {
     for (const s of settlement) {
+      // 已被去重/排除的行不再回填，防止把 EXCLUDED 状态改回 MATCHED/FUZZY
+      if (s.match_status === 'EXCLUDED') continue;
       // 只回填「成交类事件且无时间」的行：TRADE_BUY / TRADE_SELL（gate G5 基线 125/125 + 12/12 即此口径）。
       // 非成交事件（分红/折算/申赎杂项/占位）以交割日期为准，不需要成交时间
       if (!s.trade_date || s.trade_time) continue;
@@ -262,32 +365,175 @@ export function backfillTradeTime(
         upd.run(src.trade_time, level === 'L3' ? 'FUZZY' : 'MATCHED', level, src.id, s.id, userId);
       }
     }
-
-    // 补充：交割单行无法从成交流水回填 trade_time，但 (asset_code, trade_date)
-    // 在 user_trade_record 中已存在（如成交流水已补录）→ 直接置 MATCHED，
-    // 避免"缺失=0 但差异明细仍有可补录"的语义矛盾
-    const sysKeys = db
-      .prepare(
-        `SELECT DISTINCT asset_code, trade_date FROM user_trade_record
-         WHERE user_id = ? AND is_deleted = 0
-           AND trade_type IN ('buy','add','reduce','clear','dividend','bonus')`,
-      )
-      .all(userId) as Array<{ asset_code: string; trade_date: string }>;
-    const sysSet = new Set(sysKeys.map((k) => `${k.asset_code}|${normDate(k.trade_date)}`));
-    const markMatched = db.prepare(
-      `UPDATE broker_trade_record SET match_status = 'MATCHED', match_confidence = 'L0'
-       WHERE id = ? AND user_id = ? AND match_status = 'MISSING'`,
-    );
-    for (const s of settlement) {
-      if (!s.asset_code || !s.trade_date) continue;
-      if (s.match_status !== 'MISSING') continue; // 已被上面 L1/L2/L3 处理
-      if (sysSet.has(`${s.asset_code}|${normDate(s.trade_date)}`)) {
-        markMatched.run(s.id, userId);
-      }
-    }
   });
   run();
 
   const unmatched = totalNeeded - matched;
   return { totalNeeded, matched, byLevel, lowConfidence, unmatched };
+}
+
+export interface SyncSystemMatchesResult {
+  l0Matched: number; // 精确 L0 命中（成交族，含时间）
+  l0Fallback: number; // 交割单标的+日期兜底命中
+  scanned: number; // 参与精确匹配的成交族事实行数
+}
+
+/**
+ * L0 系统层匹配（事实行 ↔ 已有 user_trade_record）：
+ * - 精确：成交族（TRADE_* / FUND_*）按 标的+日期+时间+方向族+价量 1:1 计数配对；
+ * - 兜底：交割单按 标的+日期（保持 T124 原有行为，仅处理 MISSING）。
+ * 命中写 MATCHED/L0 + matched_trade_record_id（兜底不写 id，与既有行为一致）。
+ */
+export function syncSystemMatches(
+  db: Database.Database,
+  userId: number,
+  brokerCode: string,
+): SyncSystemMatchesResult {
+  const familyOf = (eventType: string): string | null => {
+    if (eventType === 'TRADE_BUY' || eventType === 'FUND_SUBSCRIBE') return 'buy';
+    if (eventType === 'TRADE_SELL' || eventType === 'FUND_REDEEM') return 'sell';
+    return null;
+  };
+
+  const sysFamily = (tradeType: string): string | null => {
+    if (tradeType === 'buy' || tradeType === 'add') return 'buy';
+    if (tradeType === 'reduce' || tradeType === 'clear') return 'sell';
+    return null;
+  };
+
+  const exactFacts = db
+    .prepare(
+      `SELECT id, event_type, asset_code, trade_date, trade_time, price, quantity
+         FROM broker_trade_record
+        WHERE user_id = ? AND broker_code = ? AND is_deleted = 0
+          AND match_status IN ('MISSING','FUZZY')
+          AND event_type IN ('TRADE_BUY','TRADE_SELL','FUND_SUBSCRIBE','FUND_REDEEM')
+          AND asset_code IS NOT NULL AND trade_date IS NOT NULL
+          AND trade_time IS NOT NULL AND trade_time <> ''
+        ORDER BY trade_date, trade_time, id`,
+    )
+    .all(userId, brokerCode) as Array<{
+    id: number;
+    event_type: string;
+    asset_code: string;
+    trade_date: string;
+    trade_time: string;
+    price: number | null;
+    quantity: number | null;
+  }>;
+
+  const sysRecords = db
+    .prepare(
+      `SELECT id, asset_code, trade_type, trade_date, trade_time, quantity, price
+         FROM user_trade_record
+        WHERE user_id = ? AND is_deleted = 0
+          AND trade_type IN ('buy','add','reduce','clear')`,
+    )
+    .all(userId) as Array<{
+    id: number;
+    asset_code: string;
+    trade_type: string;
+    trade_date: string;
+    trade_time: string | null;
+    quantity: number;
+    price: number;
+  }>;
+
+  const keyOf = (
+    asset: string,
+    date: string,
+    time: string | null,
+    family: string,
+    price: number | null,
+    qty: number | null,
+  ): string =>
+    [asset, normDate(date), normalizeTimeKey(time), family, normNum(price), normNum(qty)].join('|');
+
+  interface PoolEntry {
+    id: number;
+    used: boolean;
+  }
+  const pool = new Map<string, PoolEntry[]>();
+  const poolById = new Map<number, PoolEntry>();
+  for (const s of sysRecords) {
+    const fam = sysFamily(s.trade_type);
+    if (!fam) continue;
+    const key = keyOf(s.asset_code, s.trade_date, s.trade_time, fam, s.price, s.quantity);
+    const entry: PoolEntry = { id: s.id, used: false };
+    const arr = pool.get(key);
+    if (arr) arr.push(entry);
+    else pool.set(key, [entry]);
+    poolById.set(s.id, entry);
+  }
+
+  // 已被其他活动事实行关联的业务记录视为已占用（L0/手动标记；回填 L1-L3 的 matched_id 指向事实行，不参与）
+  const linked = db
+    .prepare(
+      `SELECT DISTINCT matched_trade_record_id AS mid FROM broker_trade_record
+        WHERE user_id = ? AND is_deleted = 0 AND match_status != 'EXCLUDED'
+          AND matched_trade_record_id IS NOT NULL
+          AND (match_confidence = 'L0' OR match_confidence IS NULL)`,
+    )
+    .all(userId) as Array<{ mid: number }>;
+  for (const l of linked) {
+    const e = poolById.get(Number(l.mid));
+    if (e) e.used = true;
+  }
+
+  const updL0 = db.prepare(
+    `UPDATE broker_trade_record SET match_status = 'MATCHED', match_confidence = 'L0', matched_trade_record_id = ?
+      WHERE id = ? AND user_id = ? AND match_status IN ('MISSING','FUZZY')`,
+  );
+  let l0Matched = 0;
+  const runExact = db.transaction(() => {
+    for (const f of exactFacts) {
+      const fam = familyOf(f.event_type);
+      if (!fam) continue;
+      const key = keyOf(f.asset_code, f.trade_date, f.trade_time, fam, f.price, f.quantity);
+      const arr = pool.get(key);
+      if (!arr) continue;
+      const rec = arr.find((r) => !r.used);
+      if (!rec) continue;
+      rec.used = true;
+      updL0.run(rec.id, f.id, userId);
+      l0Matched++;
+    }
+  });
+  runExact();
+
+  // 兜底：交割单 MISSING 行按 标的+日期 命中既有业务记录（保持 T124 原有 L0 行为，不写 matched_trade_record_id）
+  const sysAssetDate = db
+    .prepare(
+      `SELECT DISTINCT asset_code, trade_date FROM user_trade_record
+        WHERE user_id = ? AND is_deleted = 0
+          AND trade_type IN ('buy','add','reduce','clear','dividend','bonus')`,
+    )
+    .all(userId) as Array<{ asset_code: string; trade_date: string }>;
+  const sysSet = new Set(sysAssetDate.map((k) => `${k.asset_code}|${normDate(k.trade_date)}`));
+  const fallbackRows = db
+    .prepare(
+      `SELECT b.id, b.asset_code, b.trade_date
+         FROM broker_trade_record b
+         JOIN broker_import_batch f ON f.id = b.import_batch_id
+        WHERE b.user_id = ? AND b.broker_code = ? AND b.is_deleted = 0
+          AND b.match_status = 'MISSING' AND f.file_kind = 'settlement'`,
+    )
+    .all(userId, brokerCode) as Array<{ id: number; asset_code: string | null; trade_date: string | null }>;
+  let l0Fallback = 0;
+  const markFallback = db.prepare(
+    `UPDATE broker_trade_record SET match_status = 'MATCHED', match_confidence = 'L0'
+      WHERE id = ? AND user_id = ? AND match_status = 'MISSING'`,
+  );
+  const runFallback = db.transaction(() => {
+    for (const s of fallbackRows) {
+      if (!s.asset_code || !s.trade_date) continue;
+      if (sysSet.has(`${s.asset_code}|${normDate(s.trade_date)}`)) {
+        markFallback.run(s.id, userId);
+        l0Fallback++;
+      }
+    }
+  });
+  runFallback();
+
+  return { l0Matched, l0Fallback, scanned: exactFacts.length };
 }

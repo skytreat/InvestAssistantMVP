@@ -20,7 +20,11 @@ vi.mock('../../src/db/duckdb.js', () => ({ queryDuckDB: queryDuckDBMock }));
 import { ConfigStore } from '../../src/config/configStore.js';
 import type Database from 'better-sqlite3';
 import { importBrokerFile } from '../../src/services/broker/brokerImport.js';
-import { dedupeAcrossFiles, backfillTradeTime } from '../../src/services/broker/brokerReconcile.js';
+import {
+  dedupeAcrossFiles,
+  backfillTradeTime,
+  syncSystemMatches,
+} from '../../src/services/broker/brokerReconcile.js';
 
 let db: Database.Database;
 const FIX = path.resolve(__dirname, '../../../../tests/fixtures/broker-samples');
@@ -273,5 +277,375 @@ describe('T124 · 低置信度单列（INV-S2-61d）', () => {
     expect(row.trade_time).toBe('09:30:00'); // 时间来自成交流水侧
     expect(row.match_status).toBe('FUZZY');
     expect(row.match_confidence).toBe('L3');
+  });
+});
+
+/**
+ * T124 扩展：同 file_kind 跨批次去重 + L0 系统层精确匹配
+ * （修复重叠导出窗口：后批次同键行不再产生「可补录」假提示）
+ */
+describe('T124 · 跨批次同类文件去重 + L0 精确匹配', () => {
+  const uid = 7201;
+  const broker = '测试跨批';
+
+  beforeAll(() => {
+    db.prepare(
+      `INSERT OR IGNORE INTO user_account (id, username, password_hash, role) VALUES (?, ?, ?, 'user')`,
+    ).run(uid, `user_${uid}`, 'x');
+  });
+
+  interface FactRowInput {
+    event_type: string;
+    asset_code: string;
+    trade_date: string;
+    trade_time: string | null;
+    price: number | null;
+    quantity: number | null;
+    raw_event_type?: string;
+    source_row_no: number;
+    match_status?: string;
+  }
+
+  function createBatch(
+    kind: 'trade' | 'settlement',
+    rows: FactRowInput[],
+    userId = uid,
+    brokerCode = broker,
+  ): number[] {
+    const batchInfo = db
+      .prepare(
+        `INSERT INTO broker_import_batch
+           (user_id, broker_code, file_kind, encoding, file_name, file_hash, file_size, parser_version, status, row_total)
+         VALUES (?, ?, ?, 'utf-8', ?, ?, 0, 'v3.1.0', 'imported', ?)`,
+      )
+      .run(
+        userId,
+        brokerCode,
+        kind,
+        `synth-${kind}-${Date.now()}-${Math.random()}`,
+        `${Math.random()}`,
+        rows.length,
+      );
+    const batchId = Number(batchInfo.lastInsertRowid);
+    const ins = db.prepare(
+      `INSERT INTO broker_trade_record
+         (user_id, import_batch_id, broker_code, source_kind, event_type, asset_code, trade_date, trade_time,
+          price, quantity, cash_flow, raw_event_type, raw_row_json, source_file, source_row_no,
+          match_status, match_confidence, matched_trade_record_id, row_hash, content_seq)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const ids: number[] = [];
+    rows.forEach((r, i) => {
+      ins.run(
+        userId,
+        batchId,
+        brokerCode,
+        'broker',
+        r.event_type,
+        r.asset_code,
+        r.trade_date,
+        r.trade_time,
+        r.price,
+        r.quantity,
+        0,
+        r.raw_event_type ?? '买入',
+        '{}',
+        'synth',
+        r.source_row_no,
+        r.match_status ?? 'MISSING',
+        null,
+        null,
+        `hash-${Date.now()}-${i}-${Math.random()}`,
+        i + 1,
+      );
+      ids.push(Number(db.prepare('SELECT last_insert_rowid() AS id').get().id));
+    });
+    return ids;
+  }
+
+  function statusOf(id: number): {
+    match_status: string;
+    exclude_reason: string | null;
+    matched_trade_record_id: number | null;
+  } {
+    return db
+      .prepare(
+        'SELECT match_status, exclude_reason, matched_trade_record_id FROM broker_trade_record WHERE id = ?',
+      )
+      .get(id) as {
+      match_status: string;
+      exclude_reason: string | null;
+      matched_trade_record_id: number | null;
+    };
+  }
+
+  it('同 file_kind 跨批次重复行被标 EXCLUDED；价量不同/方向不同全保留；幂等', () => {
+    const b1 = createBatch('trade', [
+      {
+        event_type: 'TRADE_BUY',
+        asset_code: 'sh600000',
+        trade_date: '2026-04-01',
+        trade_time: '09:30:00',
+        price: 10,
+        quantity: 100,
+        source_row_no: 1,
+      },
+    ]);
+    const b2 = createBatch('trade', [
+      {
+        event_type: 'TRADE_BUY',
+        asset_code: 'sh600000',
+        trade_date: '2026-04-01',
+        trade_time: '09:30:00',
+        price: 10,
+        quantity: 100,
+        source_row_no: 1,
+      },
+      {
+        event_type: 'TRADE_BUY',
+        asset_code: 'sh600000',
+        trade_date: '2026-04-01',
+        trade_time: '09:30:00',
+        price: 10,
+        quantity: 100,
+        source_row_no: 2,
+      },
+      {
+        event_type: 'TRADE_BUY',
+        asset_code: 'sh600000',
+        trade_date: '2026-04-01',
+        trade_time: '09:30:00',
+        price: 11,
+        quantity: 100,
+        source_row_no: 3,
+      },
+    ]);
+    const b3 = createBatch('trade', [
+      {
+        event_type: 'TRADE_BUY',
+        asset_code: 'sh600000',
+        trade_date: '2026-04-01',
+        trade_time: '09:30:00',
+        price: 10,
+        quantity: 100,
+        source_row_no: 1,
+      },
+      {
+        event_type: 'TRADE_SELL',
+        asset_code: 'sh600000',
+        trade_date: '2026-04-01',
+        trade_time: '09:30:00',
+        price: 10,
+        quantity: 100,
+        source_row_no: 2,
+      },
+    ]);
+
+    const r = dedupeAcrossFiles(db, uid, broker);
+    expect(r.crossBatchMarked).toBe(2); // b2 第 1 行 + b3 第 1 行
+
+    expect(statusOf(b1[0]).match_status).not.toBe('EXCLUDED');
+    expect(statusOf(b2[0]).match_status).not.toBe('EXCLUDED'); // 同批次最早行保留
+    expect(statusOf(b2[1]).match_status).toBe('EXCLUDED');
+    expect(statusOf(b2[1]).exclude_reason).toContain('跨批次重复');
+    expect(statusOf(b2[2]).match_status).not.toBe('EXCLUDED'); // 价量不同保留
+    expect(statusOf(b3[0]).match_status).toBe('EXCLUDED');
+    expect(statusOf(b3[1]).match_status).not.toBe('EXCLUDED'); // 方向不同保留
+
+    const r2 = dedupeAcrossFiles(db, uid, broker);
+    expect(r2.crossBatchMarked).toBe(0); // 幂等
+  });
+
+  it('回填不会把 EXCLUDED 交割行改回 MATCHED/FUZZY', () => {
+    const uid2 = 7202;
+    db.prepare(
+      `INSERT OR IGNORE INTO user_account (id, username, password_hash, role) VALUES (?, ?, ?, 'user')`,
+    ).run(uid2, `user_${uid2}`, 'x');
+    const trade = createBatch(
+      'trade',
+      [
+        {
+          event_type: 'TRADE_BUY',
+          asset_code: 'sh600001',
+          trade_date: '2026-04-02',
+          trade_time: '10:00:00',
+          price: 20,
+          quantity: 50,
+          source_row_no: 1,
+        },
+      ],
+      uid2,
+      '测试回填',
+    );
+    // 交割侧手工置为 EXCLUDED（模拟跨批次去重后保留的旧行）
+    const settle = createBatch(
+      'settlement',
+      [
+        {
+          event_type: 'TRADE_BUY',
+          asset_code: 'sh600001',
+          trade_date: '2026-04-02',
+          trade_time: null,
+          price: 20,
+          quantity: 50,
+          source_row_no: 1,
+          match_status: 'EXCLUDED',
+        },
+      ],
+      uid2,
+      '测试回填',
+    );
+    db.prepare(
+      `UPDATE broker_trade_record SET match_status = 'EXCLUDED', exclude_reason = '跨文件冗余导出（跨批次重复，保留前序批次）' WHERE id = ?`,
+    ).run(settle[0]);
+
+    const r = backfillTradeTime(db, uid2, '测试回填');
+    // 无交割侧活动行 ⇒ totalNeeded=0
+    expect(r.totalNeeded).toBe(0);
+    expect(statusOf(settle[0]).match_status).toBe('EXCLUDED');
+    expect(statusOf(trade[0]).match_status).not.toBe('EXCLUDED');
+  });
+
+  it('L0 精确匹配：MISSING 成交行命中既有业务记录；价量/时间不同不命中', () => {
+    const uid3 = 7203;
+    const broker3 = '测试L0';
+    db.prepare(
+      `INSERT OR IGNORE INTO user_account (id, username, password_hash, role) VALUES (?, ?, ?, 'user')`,
+    ).run(uid3, `user_${uid3}`, 'x');
+    const sysId = Number(
+      db
+        .prepare(
+          `INSERT INTO user_trade_record
+             (user_id, asset_code, trade_type, trade_date, trade_time, quantity, price, fee, trade_reason, is_auto_import, is_deleted)
+           VALUES (?, 'sh600002', 'buy', '2026-04-03', '09:31:00', 200, 20, 0, 'manual', 0, 0)`,
+        )
+        .run(uid3).lastInsertRowid,
+    );
+    const facts = createBatch(
+      'trade',
+      [
+        {
+          event_type: 'TRADE_BUY',
+          asset_code: 'sh600002',
+          trade_date: '2026-04-03',
+          trade_time: '09:31:00',
+          price: 20,
+          quantity: 200,
+          source_row_no: 1,
+        },
+        {
+          event_type: 'TRADE_BUY',
+          asset_code: 'sh600002',
+          trade_date: '2026-04-03',
+          trade_time: '09:32:00',
+          price: 20,
+          quantity: 200,
+          source_row_no: 2,
+        },
+        {
+          event_type: 'TRADE_BUY',
+          asset_code: 'sh600002',
+          trade_date: '2026-04-03',
+          trade_time: '09:31:00',
+          price: 21,
+          quantity: 200,
+          source_row_no: 3,
+        },
+      ],
+      uid3,
+      broker3,
+    );
+
+    const r = syncSystemMatches(db, uid3, broker3);
+    expect(r.l0Matched).toBe(1);
+    expect(statusOf(facts[0]).match_status).toBe('MATCHED');
+    expect(statusOf(facts[0]).matched_trade_record_id).toBe(sysId);
+    expect(statusOf(facts[1]).match_status).toBe('MISSING'); // 时间不同
+    expect(statusOf(facts[2]).match_status).toBe('MISSING'); // 价格不同
+  });
+
+  it('L0 1:1 占用：已被其他活动事实关联的业务记录不再重复关联', () => {
+    const uid4 = 7204;
+    const broker4 = '测试L0占用';
+    db.prepare(
+      `INSERT OR IGNORE INTO user_account (id, username, password_hash, role) VALUES (?, ?, ?, 'user')`,
+    ).run(uid4, `user_${uid4}`, 'x');
+    const sysId = Number(
+      db
+        .prepare(
+          `INSERT INTO user_trade_record
+             (user_id, asset_code, trade_type, trade_date, trade_time, quantity, price, fee, trade_reason, is_auto_import, is_deleted)
+           VALUES (?, 'sh600003', 'buy', '2026-04-04', '09:33:00', 300, 30, 0, 'manual', 0, 0)`,
+        )
+        .run(uid4).lastInsertRowid,
+    );
+    const facts = createBatch(
+      'trade',
+      [
+        {
+          event_type: 'TRADE_BUY',
+          asset_code: 'sh600003',
+          trade_date: '2026-04-04',
+          trade_time: '09:33:00',
+          price: 30,
+          quantity: 300,
+          source_row_no: 1,
+        },
+        {
+          event_type: 'TRADE_BUY',
+          asset_code: 'sh600003',
+          trade_date: '2026-04-04',
+          trade_time: '09:33:00',
+          price: 30,
+          quantity: 300,
+          source_row_no: 2,
+        },
+      ],
+      uid4,
+      broker4,
+    );
+    // 第 1 条已被 L0 关联（活记录），第 2 条仍 MISSING
+    db.prepare(
+      `UPDATE broker_trade_record SET match_status = 'MATCHED', match_confidence = 'L0', matched_trade_record_id = ? WHERE id = ?`,
+    ).run(sysId, facts[0]);
+
+    const r = syncSystemMatches(db, uid4, broker4);
+    expect(r.l0Matched).toBe(0);
+    expect(statusOf(facts[1]).match_status).toBe('MISSING');
+  });
+
+  it('L0 兜底：交割单 MISSING 行按标的+日期命中业务记录（不写 matched_trade_record_id）', () => {
+    const uid5 = 7205;
+    const broker5 = '测试L0兜底';
+    db.prepare(
+      `INSERT OR IGNORE INTO user_account (id, username, password_hash, role) VALUES (?, ?, ?, 'user')`,
+    ).run(uid5, `user_${uid5}`, 'x');
+    db.prepare(
+      `INSERT INTO user_trade_record
+         (user_id, asset_code, trade_type, trade_date, trade_time, quantity, price, fee, trade_reason, is_auto_import, is_deleted)
+       VALUES (?, 'sh600004', 'dividend', '2026-04-05', '09:35:00', 100, 0.38, 0, 'manual', 0, 0)`,
+    ).run(uid5);
+    const settle = createBatch(
+      'settlement',
+      [
+        {
+          event_type: 'DIVIDEND_CASH',
+          asset_code: 'sh600004',
+          trade_date: '2026-04-05',
+          trade_time: null,
+          price: 0.38,
+          quantity: 100,
+          source_row_no: 1,
+          raw_event_type: '红利',
+        },
+      ],
+      uid5,
+      broker5,
+    );
+
+    const r = syncSystemMatches(db, uid5, broker5);
+    expect(r.l0Fallback).toBe(1);
+    expect(statusOf(settle[0]).match_status).toBe('MATCHED');
+    expect(statusOf(settle[0]).matched_trade_record_id).toBeNull();
   });
 });

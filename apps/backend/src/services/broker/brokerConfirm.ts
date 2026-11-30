@@ -96,6 +96,7 @@ interface FactRow {
   balance_after: number | null;
   fee_total: number | null;
   match_status: string;
+  match_confidence: string | null;
   source_kind: string;
   source_row_no: number | null;
   content_seq: number | null;
@@ -215,8 +216,8 @@ function loadFactRows(db: Database.Database, userId: number, brokerCode: string)
   return db
     .prepare(
       `SELECT id, event_type, asset_code, trade_date, trade_time, price, quantity, amount, cash_flow,
-              balance_after, fee_total, match_status, source_kind, source_row_no, content_seq,
-              matched_trade_record_id
+              balance_after, fee_total, match_status, match_confidence, source_kind, source_row_no,
+              content_seq, matched_trade_record_id
          FROM broker_trade_record
         WHERE user_id = ? AND broker_code = ? AND is_deleted = 0
           AND event_type IN (${placeholders})
@@ -336,6 +337,36 @@ export async function confirmTrades(
     }
   }
 
+  // L0 精确匹配 / 手动标记已关联到一条**活**业务记录 ⇒ 视为 already，避免重复插入
+  // （回填 L1-L3 的 matched_trade_record_id 指向事实行，须按 match_confidence 排除）
+  const linkedLiveTradeIds = new Set<number>();
+  const linkRecordIds = new Set<number>();
+  for (const [id, fact] of byId) {
+    if (alreadyIds.has(id) || !TRADE_EVENTS.has(fact.event_type)) continue;
+    if (fact.match_status !== 'MATCHED') continue;
+    const mid = fact.matched_trade_record_id ?? null;
+    if (mid == null) continue;
+    if (fact.match_confidence !== 'L0' && fact.match_confidence !== null) continue;
+    linkRecordIds.add(Number(mid));
+  }
+  if (linkRecordIds.size > 0) {
+    const live = db
+      .prepare(
+        `SELECT id FROM user_trade_record
+          WHERE user_id = ? AND is_deleted = 0 AND id IN (${[...linkRecordIds].map(() => '?').join(',')})`,
+      )
+      .all(userId, ...linkRecordIds) as Array<{ id: number }>;
+    const liveSet = new Set(live.map((r) => Number(r.id)));
+    for (const [id, fact] of byId) {
+      if (alreadyIds.has(id) || !TRADE_EVENTS.has(fact.event_type)) continue;
+      if (fact.match_status !== 'MATCHED') continue;
+      const mid = fact.matched_trade_record_id ?? null;
+      if (mid == null) continue;
+      if (fact.match_confidence !== 'L0' && fact.match_confidence !== null) continue;
+      if (liveSet.has(Number(mid))) linkedLiveTradeIds.add(id);
+    }
+  }
+
   // 分组回放（INV-S3-3）：按 asset 分桶
   const overrides = new Map<number, ConfirmTradeType>();
   for (const it of items) {
@@ -406,7 +437,8 @@ export async function confirmTrades(
 
   const pending: Array<{ fact: FactRow; type: BusinessTradeType }> = [];
   for (const fact of byId.values()) {
-    if (alreadyIds.has(fact.id) || markedManualTradeIds.has(fact.id)) continue;
+    if (alreadyIds.has(fact.id) || markedManualTradeIds.has(fact.id) || linkedLiveTradeIds.has(fact.id))
+      continue;
     const reason = inabilityReason(fact);
     if (reason) {
       result.invalid++;
@@ -504,6 +536,17 @@ export async function confirmTrades(
       status: 'already',
       tradeType: overrides.get(id) ?? null,
       reason: '该事实行已被标记为「已手工记录」，成交族不再重复补录',
+    });
+  }
+  // L0 精确匹配 / 手动标记已关联到既有活记录 → 同样回填 already 结果行
+  for (const id of linkedLiveTradeIds) {
+    if (alreadyIds.has(id) || markedManualTradeIds.has(id) || reportedIds.has(id)) continue;
+    result.already++;
+    rows.push({
+      sourceId: id,
+      status: 'already',
+      tradeType: overrides.get(id) ?? null,
+      reason: '该事实行已关联到既有业务记录（L0/手动），不再重复补录',
     });
   }
   result.rows.sort((a, b) => a.sourceId - b.sourceId);

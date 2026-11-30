@@ -66,7 +66,8 @@ export function runFundCheck(db: Database.Database, userId: number, brokerCode: 
       `SELECT b.id, b.event_type, b.raw_event_type, b.asset_code, b.trade_date, b.amount, b.cash_flow, b.fee_total
          FROM broker_trade_record b
          JOIN broker_import_batch f ON f.id = b.import_batch_id
-        WHERE b.user_id = ? AND b.broker_code = ? AND b.is_deleted = 0 AND f.file_kind = 'settlement'`,
+        WHERE b.user_id = ? AND b.broker_code = ? AND b.is_deleted = 0
+          AND b.match_status != 'EXCLUDED' AND f.file_kind = 'settlement'`,
     )
     .all(userId, brokerCode) as Array<{
     id: number;

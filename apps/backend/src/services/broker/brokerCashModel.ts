@@ -204,7 +204,8 @@ export function cashLikeEtfReturn(
     .prepare(
       `SELECT b.asset_code, b.raw_event_type, b.quantity, b.amount, b.cash_flow, f.file_kind
          FROM broker_trade_record b JOIN broker_import_batch f ON f.id = b.import_batch_id
-        WHERE b.user_id = ? AND b.broker_code = ? AND b.is_deleted = 0 AND b.event_type = 'CASH_LIKE_ETF'
+        WHERE b.user_id = ? AND b.broker_code = ? AND b.is_deleted = 0
+          AND b.event_type = 'CASH_LIKE_ETF' AND b.match_status != 'EXCLUDED'
         ORDER BY b.trade_date, b.trade_time, b.id`,
     )
     .all(userId, brokerCode) as Array<{
