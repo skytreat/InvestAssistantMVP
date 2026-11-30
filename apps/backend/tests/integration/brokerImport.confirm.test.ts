@@ -309,7 +309,11 @@ describe('broker-import 重叠导出窗口：跨批次重复行自动排除', ()
             AND trade_date = '2026-05-01' AND trade_time = '09:30:00'
           ORDER BY source_file`,
       )
-      .all(bundle.userId) as Array<{ source_file: string; match_status: string; exclude_reason: string | null }>;
+      .all(bundle.userId) as Array<{
+      source_file: string;
+      match_status: string;
+      exclude_reason: string | null;
+    }>;
     expect(dup).toHaveLength(2);
     expect(dup[0].source_file).toBe(fileA);
     expect(dup[0].match_status).not.toBe('EXCLUDED');

@@ -437,7 +437,8 @@ export async function confirmTrades(
 
   const pending: Array<{ fact: FactRow; type: BusinessTradeType }> = [];
   for (const fact of byId.values()) {
-    if (alreadyIds.has(fact.id) || markedManualTradeIds.has(fact.id) || linkedLiveTradeIds.has(fact.id)) continue;
+    if (alreadyIds.has(fact.id) || markedManualTradeIds.has(fact.id) || linkedLiveTradeIds.has(fact.id))
+      continue;
     const reason = inabilityReason(fact);
     if (reason) {
       result.invalid++;

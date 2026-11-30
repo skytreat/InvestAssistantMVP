@@ -196,10 +196,7 @@ export function dedupeAcrossFiles(db: Database.Database, userId: number, brokerC
   // 幂等：重跑时去重排除行仍计入原始条数，不会把真实分笔继续误删。
   const DEDUPE_REASON_PREFIX = '跨文件冗余导出';
   const allRows = loadRows(db, userId, brokerCode).filter((r) => r.asset_code && r.trade_date);
-  const keyData = new Map<
-    string,
-    { original: Map<number, number>; active: Map<number, FactRow[]> }
-  >();
+  const keyData = new Map<string, { original: Map<number, number>; active: Map<number, FactRow[]> }>();
   for (const r of allRows) {
     const isDedupeExcluded =
       r.match_status === 'EXCLUDED' && r.exclude_reason?.startsWith(DEDUPE_REASON_PREFIX);

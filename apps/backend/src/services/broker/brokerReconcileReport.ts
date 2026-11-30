@@ -150,7 +150,7 @@ export function buildReconcileReport(
   // ①.6 只按归因口径统计的行数（逆回购 / 货币 ETF）：它们默认留在 MISSING，
   //      但不进 `user_trade_record`，也**不**计入 `missing`（成交族键级去重）⇒ 单独给出。
   const attrOnlyPh = ATTRIBUTION_ONLY_EVENTS.map(() => '?').join(',');
-   const nonReconciled = Number(
+  const nonReconciled = Number(
     (
       db
         .prepare(
