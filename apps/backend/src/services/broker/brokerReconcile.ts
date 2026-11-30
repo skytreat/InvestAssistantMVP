@@ -235,7 +235,8 @@ export function dedupeAcrossFiles(db: Database.Database, userId: number, brokerC
   const runCrossBatch = db.transaction(() => {
     for (const { original, active } of keyData.values()) {
       const maxOriginal = Math.max(...[...original.values()]);
-      if (maxOriginal <= 1) continue; // 全批次合计 ≤1 行，无跨批次冗余
+      const totalOriginal = [...original.values()].reduce((s, n) => s + n, 0);
+      if (totalOriginal <= 1) continue; // 全批次合计 ≤1 行，无跨批次冗余
       let activeKept = 0;
       for (const batchId of [...original.keys()].sort((a, b) => a - b)) {
         const origCount = original.get(batchId) ?? 0;
