@@ -556,4 +556,37 @@ describe('UX-02 / Q7 · 标记已手工记录后拒绝重复补录', () => {
     expect(second.imported).toBe(1);
     expect(second.already).toBe(0);
   });
+
+  it('成交族：L0 精确匹配关联到**活**业务记录后拒绝重复补录；软删后可再补录', async () => {
+    const store = freshStore('ux02-l0-live');
+    const db = store.db;
+    const ids = seedFacts(db, [{ id: 1, eventType: 'TRADE_BUY', asset: 'sh600000', time: '09:30:00', balance: 100 }]);
+    const factId = ids.get(1)!;
+    const sysId = Number(
+      db
+        .prepare(
+          `INSERT INTO user_trade_record
+             (user_id, asset_code, trade_type, trade_date, trade_time, quantity, price, fee,
+              trade_reason, is_auto_import, is_deleted)
+           VALUES (?, 'sh600000', 'buy', '2026-09-01', '09:30:00', 100, 10, 0, 'manual', 0, 0)`,
+        )
+        .run(UID).lastInsertRowid,
+    );
+    db.prepare(
+      `UPDATE broker_trade_record SET match_status = 'MATCHED', match_confidence = 'L0', matched_trade_record_id = ? WHERE id = ?`,
+    ).run(sysId, factId);
+    queryDuckDBMock.mockResolvedValue([{ symbol: 'sh600000' }]);
+
+    const r = await confirmTrades(db, UID, 't129broker', [{ sourceId: factId }]);
+    expect(r.imported).toBe(0);
+    expect(r.already).toBe(1);
+    expect(r.rows[0].reason).toContain('已关联到既有业务记录');
+    expect((db.prepare('SELECT COUNT(*) c FROM user_trade_record WHERE is_deleted = 0').get() as { c: number }).c).toBe(1);
+
+    // 软删既有记录后，L0 关联失效，允许重新补录
+    db.prepare('UPDATE user_trade_record SET is_deleted = 1 WHERE id = ?').run(sysId);
+    const r2 = await confirmTrades(db, UID, 't129broker', [{ sourceId: factId }]);
+    expect(r2.imported).toBe(1);
+    expect(r2.already).toBe(0);
+  });
 });

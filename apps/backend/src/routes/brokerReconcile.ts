@@ -21,6 +21,7 @@ import {
   ATTRIBUTION_ONLY_EVENTS,
   type DiffCategory,
 } from '../services/broker/brokerReconcileReport.js';
+import { dedupeAcrossFiles, backfillTradeTime, syncSystemMatches } from '../services/broker/brokerReconcile.js';
 import {
   confirmTrades,
   markAsManuallyRecorded,
@@ -54,8 +55,19 @@ export async function registerBrokerReconcileRoutes(app: FastifyInstance) {
     if (!has) {
       return reply.code(404).send(fail(404, 'BROKER_NO_DATA', '该券商无已导入事实层记录'));
     }
-    const report = buildReconcileReport(db, userId, body.brokerCode.trim());
-    return ok(report);
+    const brokerCode = body.brokerCode.trim();
+    let dedupe;
+    let backfill;
+    let l0;
+    try {
+      dedupe = dedupeAcrossFiles(db, userId, brokerCode);
+      backfill = backfillTradeTime(db, userId, brokerCode);
+      l0 = syncSystemMatches(db, userId, brokerCode);
+    } catch (repairErr) {
+      request.log?.warn('[broker-reconcile] pre-report repair failed: %s', String(repairErr));
+    }
+    const report = buildReconcileReport(db, userId, brokerCode);
+    return ok({ ...report, repairs: { dedupe, backfill, l0 } });
   });
 
   app.get('/api/broker-reconcile/latest', async (request, reply) => {
