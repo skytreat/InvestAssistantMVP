@@ -317,8 +317,15 @@ export async function confirmTrades(
 
   /**
    * UX-02 / Q7：成交族（TRADE_*、FUND_*）被「标记为已手工记录」且未关联任何记录
-   * （`matched_trade_record_id IS NULL`，即 `/diff/:id/match` 的默认结果）→ 视为 already，
-   * 拒绝再次补录，否则同一事实行会对应两条活记录。
+   * （`matched_trade_record_id IS NULL` 且 `match_confidence IS NULL`，即 `/diff/:id/match`
+   * 的默认结果）→ 视为 already，拒绝再次补录，否则同一事实行会对应两条活记录。
+   *
+   * 🔴 必须带 `match_confidence IS NULL` 判据：存量清洗（cleanStaleL1L3Links，#193）把
+   * 回填 L1/L2/L3 行的 `matched_trade_record_id` 置 NULL 后，「回填 MATCHED（confidence=L1/L2/L3）
+   * 但业务层无记录」的系统层缺口行会退化成「MATCHED + 无 id」，与「手动标记」混淆而被误拦
+   * （生产实测：国泰 9 条缺口补录 → 已存在 9、成功 0）。回填缺口应可补录，故按置信度区分：
+   *   - 手动标记：confidence=NULL（/diff/:id/match 不设置信度）
+   *   - 回填缺口：confidence=L1/L2/L3 → 不拦，放行补录
    *
    * 注意不能用「MATCHED 即拦截」：补录写入后事实行也是 MATCHED；若其业务记录被软删
    * （撤销），用户必须还能重新补录（G3 回溯幂等）。撤销时 matched_trade_record_id
@@ -331,7 +338,8 @@ export async function confirmTrades(
       !alreadyIds.has(id) &&
       fact.match_status === 'MATCHED' &&
       TRADE_EVENTS.has(fact.event_type) &&
-      (fact.matched_trade_record_id ?? null) === null
+      (fact.matched_trade_record_id ?? null) === null &&
+      fact.match_confidence === null
     ) {
       markedManualTradeIds.add(id);
     }

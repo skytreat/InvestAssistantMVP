@@ -593,4 +593,43 @@ describe('UX-02 / Q7 · 标记已手工记录后拒绝重复补录', () => {
     expect(r2.imported).toBe(1);
     expect(r2.already).toBe(0);
   });
+
+  it('成交族：回填 L1 缺口（MATCHED + confidence=L1 + 无业务记录）可补录，不被「已手工记录」误拦', async () => {
+    // 复现生产国泰 9 条缺口：清洗后 matched_id 置 NULL，但 confidence=L1（回填产物），业务层无记录
+    const store = freshStore('ux02-l1-gap');
+    const db = store.db;
+    const ids = seedFacts(db, [
+      { id: 1, eventType: 'TRADE_SELL', asset: 'sz159659', time: '14:54:00', balance: 0 },
+    ]);
+    const factId = ids.get(1)!;
+    db.prepare(
+      `UPDATE broker_trade_record SET match_status = 'MATCHED', match_confidence = 'L1', matched_trade_record_id = NULL WHERE id = ?`,
+    ).run(factId);
+    queryDuckDBMock.mockResolvedValue([{ symbol: 'sz159659' }]);
+
+    const r = await confirmTrades(db, UID, 't129broker', [{ sourceId: factId }]);
+    // 修复前会被 markedManualTradeIds 误拦（已存在）；修复后应正常补录
+    expect(r.imported).toBe(1);
+    expect(r.already).toBe(0);
+    expect(r.rows[0].status).toBe('imported');
+    expect(
+      (db.prepare('SELECT COUNT(*) c FROM user_trade_record WHERE is_deleted = 0').get() as { c: number }).c,
+    ).toBe(1);
+  });
+
+  it('成交族：真·手动标记（MATCHED + confidence=NULL）仍被拦（回归保护）', async () => {
+    const store = freshStore('ux02-manual-null');
+    const db = store.db;
+    const ids = seedFacts(db, [{ id: 1, eventType: 'TRADE_BUY', asset: 'sh600000', balance: 100 }]);
+    const factId = ids.get(1)!;
+    // markAsManuallyRecorded 置 MATCHED 但不设置信度（confidence=NULL），即「真·手动标记」
+    expect(markAsManuallyRecorded(db, UID, factId, null).ok).toBe(true);
+    db.prepare(`UPDATE broker_trade_record SET match_confidence = NULL WHERE id = ?`).run(factId);
+    queryDuckDBMock.mockResolvedValue([{ symbol: 'sh600000' }]);
+
+    const r = await confirmTrades(db, UID, 't129broker', [{ sourceId: factId }]);
+    expect(r.imported).toBe(0);
+    expect(r.already).toBe(1);
+    expect(r.rows[0].reason).toContain('已手工记录');
+  });
 });
