@@ -346,7 +346,11 @@ export default function BrokerReconcile() {
     ...Array.from(selected.values()).map((r) => r.asset_code),
   ]);
 
-  /** 券商下拉 = 「已导入过流水的券商」，排除已撤销批次与未识别编码，标签带批次文件名（Q8） */
+  /**
+   * 券商下拉 =「已导入过流水的券商」：按 broker_code 去重，排除已撤销批次与未识别编码。
+   * 选项只显示编码，不附带批次文件名 —— 文件名只属于某一个批次，
+   * 易被误读为「该券商只对应这个文件」或「每个选项是一个批次」。
+   */
   useEffect(() => {
     api
       .get('/broker-import/batches')
@@ -354,24 +358,17 @@ export default function BrokerReconcile() {
         if (isOkEnvelope(res.data)) {
           type BatchLite = {
             broker_code?: string | null;
-            file_name?: string | null;
             status?: string | null;
-            created_at?: string | null;
           };
           const batches = (res.data.data as { batches?: BatchLite[] }).batches ?? [];
-          const latestByCode = new Map<string, { label: string; createdAt: string }>();
+          const codes = new Set<string>();
           for (const b of batches) {
             const code = (b.broker_code ?? '').trim();
             if (!code || code === '未识别' || b.status === 'revoked') continue;
-            const createdAt = b.created_at ?? '';
-            const prev = latestByCode.get(code);
-            const label = b.file_name ? `${code}（${b.file_name}）` : code;
-            if (!prev || createdAt > prev.createdAt) latestByCode.set(code, { label, createdAt });
+            codes.add(code);
           }
           setBrokerOptions(
-            [...latestByCode.entries()]
-              .sort(([a], [b]) => a.localeCompare(b))
-              .map(([code, v]) => ({ code, label: v.label })),
+            [...codes].sort((a, b) => a.localeCompare(b)).map((code) => ({ code, label: code })),
           );
         }
       })
