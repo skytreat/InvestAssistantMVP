@@ -647,9 +647,11 @@ describe('T144 对账报告 /broker/reconcile', () => {
     expect(screen.getByText(/请先在「券商文件导入」完成导入/)).toBeInTheDocument();
   });
 
-  it('券商下拉排除已撤销批次与未识别编码，标签带批次文件名（Q8）', async () => {
+  it('券商下拉按编码去重，排除已撤销/未识别，标签不带批次文件名', async () => {
     batchRows = [
       ...batchRows,
+      // 同一券商的第二个批次：下拉仍只出现一个选项，不能把文件名当成区分依据
+      { ...BATCH_IMPORTED, id: 10, file_name: 'gt-settlement.csv', file_kind: 'settlement' },
       { ...BATCH_IMPORTED, id: 6, broker_code: 'hb', file_name: 'hb-trade.xls', status: 'revoked' },
       { ...BATCH_IMPORTED, id: 5, broker_code: '未识别', file_name: 'unknown.xls' },
     ];
@@ -657,9 +659,10 @@ describe('T144 对账报告 /broker/reconcile', () => {
       initialEntries: ['/broker/reconcile?brokerCode=gt'],
     });
 
-    await waitFor(() =>
-      expect(screen.getByRole('option', { name: 'gt（gt-trade.csv）' })).toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.getByRole('option', { name: 'gt' })).toBeInTheDocument());
+    expect(screen.getAllByRole('option', { name: /^gt/ })).toHaveLength(1);
+    expect(screen.queryByRole('option', { name: /gt-trade\.csv/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /gt-settlement\.csv/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /hb-trade\.xls/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /未识别/ })).not.toBeInTheDocument();
   });
