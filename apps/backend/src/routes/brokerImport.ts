@@ -24,6 +24,7 @@ import {
 } from '../services/broker/brokerImport.js';
 import {
   backfillTradeTime,
+  cleanStaleL1L3Links,
   dedupeAcrossFiles,
   syncSystemMatches,
 } from '../services/broker/brokerReconcile.js';
@@ -215,18 +216,21 @@ export async function registerBrokerImportRoutes(app: FastifyInstance) {
       }
       const r = persistPreparedBrokerFile(db, userId, brokerCode, prepared);
       // 导入后修复链路（ADR-014：去重先于回填/补录；回填只补时间；L0 精确匹配系统层）
+      // 顺序：去重 → 清洗存量 L1-L3 脏锚点 → 回填 → L0 精确匹配
       let dedupe: DedupeResult | undefined;
+      let cleaned: number | undefined;
       let backfill: BackfillResult | undefined;
       let l0: SyncSystemMatchesResult | undefined;
       try {
         dedupe = dedupeAcrossFiles(db, userId, brokerCode);
+        cleaned = cleanStaleL1L3Links(db, userId, brokerCode);
         backfill = backfillTradeTime(db, userId, brokerCode);
         l0 = syncSystemMatches(db, userId, brokerCode);
       } catch (repairErr) {
         // 导入已落盘，修复失败不应把整次导入判成失败
         request.log?.warn('[broker-import] post-import repair failed: %s', String(repairErr));
       }
-      return ok({ ...r, dedupe, backfill, l0 });
+      return ok({ ...r, dedupe, cleaned, backfill, l0 });
     } catch (e) {
       if (e instanceof UnknownAssetCodesError) {
         return reply.code(422).send(fail(422, 'UNKNOWN_ASSET_CODES', unknownAssetsMessage(e.details)));
@@ -309,12 +313,14 @@ export async function registerBrokerImportRoutes(app: FastifyInstance) {
         .code(422)
         .send(fail(422, 'BROKER_IMPORT_FAILED', e instanceof Error ? e.message : String(e)));
     }
-    // 全部导入完成后统一修复：去重 → 回填 → L0 精确匹配
+    // 全部导入完成后统一修复：去重 → 清洗存量 L1-L3 脏锚点 → 回填 → L0 精确匹配
     let dedupe: DedupeResult | undefined;
+    let cleaned: number | undefined;
     let backfill: BackfillResult | undefined;
     let l0: SyncSystemMatchesResult | undefined;
     try {
       dedupe = dedupeAcrossFiles(db, userId, brokerCode);
+      cleaned = cleanStaleL1L3Links(db, userId, brokerCode);
       backfill = backfillTradeTime(db, userId, brokerCode);
       l0 = syncSystemMatches(db, userId, brokerCode);
     } catch (repairErr) {
@@ -323,6 +329,7 @@ export async function registerBrokerImportRoutes(app: FastifyInstance) {
     return ok({
       files: prepared.map((p, i) => ({ filename: p.filename, ...results[i] })),
       dedupe,
+      cleaned,
       backfill,
       l0,
     });
@@ -434,10 +441,12 @@ export async function registerBrokerImportRoutes(app: FastifyInstance) {
         .send(fail(422, 'BROKER_IMPORT_FAILED', e instanceof Error ? e.message : String(e)));
     }
     let dedupe: DedupeResult | undefined;
+    let cleaned: number | undefined;
     let backfill: BackfillResult | undefined;
     let l0: SyncSystemMatchesResult | undefined;
     try {
       dedupe = dedupeAcrossFiles(db, userId, brokerCode);
+      cleaned = cleanStaleL1L3Links(db, userId, brokerCode);
       backfill = backfillTradeTime(db, userId, brokerCode);
       l0 = syncSystemMatches(db, userId, brokerCode);
     } catch (repairErr) {
@@ -447,6 +456,7 @@ export async function registerBrokerImportRoutes(app: FastifyInstance) {
       files: prepared.map((p, i) => ({ filename: p.filename, ...results[i] })),
       skippedCodes: skipCodes,
       dedupe,
+      cleaned,
       backfill,
       l0,
     });

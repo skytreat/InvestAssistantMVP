@@ -279,6 +279,7 @@ export const DIFF_CATEGORIES = [
   'unknown',
   'unmatched',
   'nonTrade',
+  'unrecorded',
 ] as const;
 
 export type DiffCategory = (typeof DIFF_CATEGORIES)[number];
@@ -287,6 +288,21 @@ export type DiffCategory = (typeof DIFF_CATEGORIES)[number];
 const DIFF_SELECT_COLUMNS = `b.id, b.event_type, b.raw_event_type, b.asset_code, b.trade_date, b.trade_time,
               b.price, b.quantity, b.amount, b.cash_flow, b.fee_total, b.match_status,
               b.exclude_reason, b.source_file`;
+
+/** 事实侧 `trade_date`（YYYYMMDD / YYYY-MM-DD）归一为 YYYY-MM-DD，与 user_trade_record 对齐 */
+const NORMALIZED_TRADE_DATE_SQL =
+  "CASE WHEN b.trade_date LIKE '%-%' THEN b.trade_date ELSE substr(b.trade_date,1,4)||'-'||substr(b.trade_date,5,2)||'-'||substr(b.trade_date,7,2) END";
+
+/** 系统层缺口：成交族事实行存在，但 user_trade_record 无对应（标的+日期）活记录 */
+const UNRECORDED_SQL = `(b.event_type IN ('TRADE_BUY','TRADE_SELL','FUND_SUBSCRIBE','FUND_REDEEM')
+    AND b.match_status != 'EXCLUDED'
+    AND NOT EXISTS (
+      SELECT 1 FROM user_trade_record s
+       WHERE s.user_id = b.user_id AND s.is_deleted = 0
+         AND s.trade_type IN ('buy','add','reduce','clear','dividend','bonus')
+         AND s.asset_code = b.asset_code
+         AND s.trade_date = ${NORMALIZED_TRADE_DATE_SQL}
+    ))`;
 
 /** 分类 → WHERE 条件 + 参数（nonTrade 的条件含占位符，故参数必须随条件一起返回） */
 function diffCondition(category: DiffCategory): { sql: string; params: unknown[] } {
@@ -300,6 +316,7 @@ function diffCondition(category: DiffCategory): { sql: string; params: unknown[]
     unmatched:
       "(b.match_status IN ('MISSING','FUZZY') AND b.event_type IN ('TRADE_BUY','TRADE_SELL','FUND_SUBSCRIBE','FUND_REDEEM'))",
     nonTrade: `(b.match_status IN ('MISSING','FUZZY') AND b.event_type IN (${nonTradePh}))`,
+    unrecorded: UNRECORDED_SQL,
   };
   return {
     sql: cond[category],

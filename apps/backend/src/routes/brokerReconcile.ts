@@ -23,6 +23,7 @@ import {
 } from '../services/broker/brokerReconcileReport.js';
 import {
   dedupeAcrossFiles,
+  cleanStaleL1L3Links,
   backfillTradeTime,
   syncSystemMatches,
 } from '../services/broker/brokerReconcile.js';
@@ -61,17 +62,19 @@ export async function registerBrokerReconcileRoutes(app: FastifyInstance) {
     }
     const brokerCode = body.brokerCode.trim();
     let dedupe;
+    let cleaned;
     let backfill;
     let l0;
     try {
       dedupe = dedupeAcrossFiles(db, userId, brokerCode);
+      cleaned = cleanStaleL1L3Links(db, userId, brokerCode);
       backfill = backfillTradeTime(db, userId, brokerCode);
       l0 = syncSystemMatches(db, userId, brokerCode);
     } catch (repairErr) {
       request.log?.warn('[broker-reconcile] pre-report repair failed: %s', String(repairErr));
     }
     const report = buildReconcileReport(db, userId, brokerCode);
-    return ok({ ...report, repairs: { dedupe, backfill, l0 } });
+    return ok({ ...report, repairs: { dedupe, cleaned, backfill, l0 } });
   });
 
   app.get('/api/broker-reconcile/latest', async (request, reply) => {
@@ -136,7 +139,7 @@ export async function registerBrokerReconcileRoutes(app: FastifyInstance) {
         .send(fail(400, 'INVALID_CATEGORY', `category 须为 ${DIFF_CATEGORIES.join('|')}`));
     }
     const rows = attributionRowsAll(ConfigStore.getInstance().db, userId, q.brokerCode.trim(), category);
-    const csv = buildDiffCsv(rows);
+    const csv = buildDiffCsv(rows, category);
     const safeCode =
       q.brokerCode
         .trim()
@@ -253,11 +256,14 @@ function isAttributionOnlyEvent(value: unknown): boolean {
 }
 
 /** 差异明细 → CSV 文本（UTF-8 BOM + CRLF，便于 Excel 直接打开中文） */
-function buildDiffCsv(rows: Array<Record<string, unknown>>): string {
+function buildDiffCsv(rows: Array<Record<string, unknown>>, category: DiffCategory): string {
   const lines = [DIFF_CSV_HEADERS.join(',')];
   for (const r of rows) {
     const dateText =
       r.trade_date == null ? '' : `${String(r.trade_date)}${r.trade_time ? ` ${String(r.trade_time)}` : ''}`;
+    let status: unknown;
+    if (category === 'unrecorded') status = '系统层缺口（待补录）';
+    else status = isAttributionOnlyEvent(r.event_type) ? '归因（不补录）' : r.match_status;
     lines.push(
       [
         csvCell(r.id),
@@ -266,7 +272,7 @@ function buildDiffCsv(rows: Array<Record<string, unknown>>): string {
         csvCell(dateText),
         csvCell(r.quantity),
         csvCell(r.amount ?? r.cash_flow),
-        csvCell(isAttributionOnlyEvent(r.event_type) ? '归因（不补录）' : r.match_status, true),
+        csvCell(status, true),
         csvCell(r.exclude_reason, true),
       ].join(','),
     );

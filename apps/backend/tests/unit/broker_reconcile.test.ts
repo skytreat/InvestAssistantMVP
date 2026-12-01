@@ -23,6 +23,7 @@ import { importBrokerFile } from '../../src/services/broker/brokerImport.js';
 import {
   dedupeAcrossFiles,
   backfillTradeTime,
+  cleanStaleL1L3Links,
   syncSystemMatches,
 } from '../../src/services/broker/brokerReconcile.js';
 
@@ -647,5 +648,175 @@ describe('T124 · 跨批次同类文件去重 + L0 精确匹配', () => {
     expect(r.l0Fallback).toBe(1);
     expect(statusOf(settle[0]).match_status).toBe('MATCHED');
     expect(statusOf(settle[0]).matched_trade_record_id).toBeNull();
+  });
+});
+
+/**
+ * T124 扩展：matched_trade_record_id 语义分离 + 存量清洗
+ * 回填 L1/L2/L3 不再写 matched_trade_record_id（时间源是事实行，非业务记录锚点）；
+ * cleanStaleL1L3Links 幂等清掉历史误写的事实行 id。
+ */
+describe('matched_trade_record_id 语义分离 + 存量清洗', () => {
+  const uid = 7301;
+  const broker = '测试锚点语义';
+
+  beforeAll(() => {
+    db.prepare(
+      `INSERT OR IGNORE INTO user_account (id, username, password_hash, role) VALUES (?, ?, ?, 'user')`,
+    ).run(uid, `user_${uid}`, 'x');
+  });
+
+  function insertRow(opts: {
+    event_type: string;
+    asset: string;
+    date: string;
+    time: string | null;
+    price: number | null;
+    qty: number | null;
+    kind: 'trade' | 'settlement';
+    status?: string;
+    confidence?: string | null;
+    matchedId?: number | null;
+  }): number {
+    const batch = db
+      .prepare(
+        `INSERT INTO broker_import_batch
+           (user_id, broker_code, file_kind, encoding, file_name, file_hash, file_size, parser_version, status, row_total)
+         VALUES (?, ?, ?, 'utf-8', ?, ?, 0, 'v3.1.0', 'imported', 1)`,
+      )
+      .run(uid, broker, opts.kind, `sem-${Math.random()}`, `${Math.random()}`);
+    const batchId = Number(batch.lastInsertRowid);
+    const info = db
+      .prepare(
+        `INSERT INTO broker_trade_record
+           (user_id, import_batch_id, broker_code, source_kind, event_type, asset_code, trade_date, trade_time,
+            price, quantity, cash_flow, raw_event_type, raw_row_json, source_file, source_row_no,
+            match_status, match_confidence, matched_trade_record_id, row_hash, content_seq)
+         VALUES (?, ?, ?, 'broker', ?, ?, ?, ?, ?, ?, 0, '买入', '{}', 'synth', 1, ?, ?, ?, ?, 1)`,
+      )
+      .run(
+        uid,
+        batchId,
+        broker,
+        opts.event_type,
+        opts.asset,
+        opts.date,
+        opts.time,
+        opts.price,
+        opts.qty,
+        opts.status ?? 'MISSING',
+        opts.confidence ?? null,
+        opts.matchedId ?? null,
+        `hash-${Math.random()}`,
+      );
+    return Number(info.lastInsertRowid);
+  }
+
+  it('回填 L1 不再写 matched_trade_record_id（交割行保持 NULL）', () => {
+    const trade = insertRow({
+      event_type: 'TRADE_BUY',
+      asset: 'sh600010',
+      date: '2026-06-01',
+      time: '09:30:00',
+      price: 5,
+      qty: 10,
+      kind: 'trade',
+    });
+    const settle = insertRow({
+      event_type: 'TRADE_BUY',
+      asset: 'sh600010',
+      date: '2026-06-01',
+      time: null,
+      price: 5,
+      qty: 10,
+      kind: 'settlement',
+    });
+
+    const r = backfillTradeTime(db, uid, broker);
+    expect(r.matched).toBe(1);
+
+    const row = db
+      .prepare(
+        `SELECT trade_time, match_status, match_confidence, matched_trade_record_id FROM broker_trade_record WHERE id = ?`,
+      )
+      .get(settle) as {
+      trade_time: string;
+      match_status: string;
+      match_confidence: string;
+      matched_trade_record_id: number | null;
+    };
+    expect(row.match_status).toBe('MATCHED');
+    expect(row.match_confidence).toBe('L1');
+    expect(row.trade_time).toBe('09:30:00');
+    // 关键：回填不再把时间源（事实行 trade 的 id）写进 matched_trade_record_id
+    expect(row.matched_trade_record_id).toBeNull();
+    expect(trade).toBeGreaterThan(0); // 占位：确认 trade 行存在，且其 id 未被误写
+  });
+
+  it('cleanStaleL1L3Links 清掉 L1/L2/L3 的历史脏锚点，且幂等；不误清 L0/NULL（业务记录锚点）', () => {
+    // 3 条 L1-L3 带脏事实行 id + 1 条 L0 业务锚点 + 1 条 NULL 业务锚点
+    const dirtyL1 = insertRow({
+      event_type: 'TRADE_SELL',
+      asset: 'sh600011',
+      date: '2026-06-02',
+      time: '10:00:00',
+      price: 8,
+      qty: 20,
+      kind: 'settlement',
+      status: 'MATCHED',
+      confidence: 'L1',
+      matchedId: 9001, // 旧版回填写入的事实行 id（脏值）
+    });
+    const dirtyL3 = insertRow({
+      event_type: 'TRADE_SELL',
+      asset: 'sh600011',
+      date: '2026-06-02',
+      time: '10:05:00',
+      price: 8,
+      qty: 20,
+      kind: 'settlement',
+      status: 'FUZZY',
+      confidence: 'L3',
+      matchedId: 9002,
+    });
+    const keepL0 = insertRow({
+      event_type: 'TRADE_SELL',
+      asset: 'sh600011',
+      date: '2026-06-03',
+      time: '10:10:00',
+      price: 8,
+      qty: 20,
+      kind: 'settlement',
+      status: 'MATCHED',
+      confidence: 'L0',
+      matchedId: 7001, // 业务记录锚点（正确语义）→ 不得被清
+    });
+    const keepNull = insertRow({
+      event_type: 'TRADE_SELL',
+      asset: 'sh600011',
+      date: '2026-06-03',
+      time: '10:15:00',
+      price: 8,
+      qty: 20,
+      kind: 'settlement',
+      status: 'MATCHED',
+      confidence: null,
+      matchedId: 7002, // 补录/手动标记的业务锚点（confidence=NULL）→ 不得被清
+    });
+
+    const cleaned = cleanStaleL1L3Links(db, uid, broker);
+    expect(cleaned).toBe(2); // 仅 L1/L3 两条脏值
+
+    const read = (id: number) =>
+      db.prepare('SELECT matched_trade_record_id AS m FROM broker_trade_record WHERE id = ?').get(id) as {
+        m: number | null;
+      };
+    expect(read(dirtyL1).m).toBeNull();
+    expect(read(dirtyL3).m).toBeNull();
+    expect(read(keepL0).m).toBe(7001); // 业务锚点保留
+    expect(read(keepNull).m).toBe(7002); // 业务锚点保留
+
+    // 幂等：再清一次 → 0
+    expect(cleanStaleL1L3Links(db, uid, broker)).toBe(0);
   });
 });
