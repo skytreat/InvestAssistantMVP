@@ -176,6 +176,81 @@ describe('PA-14 纸面账户页', () => {
     expect(link).toHaveAttribute('href', '/kline?symbol=sh600000');
   });
 
+  it('订单表：决策理由列显示中文 label（exitReason 为原始枚举时映射为中文；null 显示 —）', async () => {
+    getMock.mockImplementation(async (url: string) => {
+      switch (url) {
+        case '/paper/accounts':
+          return mockResponse([SHADOW_ACCOUNT]);
+        case '/paper/accounts/1/report':
+          return mockResponse({
+            ...SHADOW_REPORT,
+            shadow: {
+              ...SHADOW_REPORT.shadow,
+              latestTargets: [{ ...TARGET_ORDER, exitReason: 'candidate-top' }],
+            },
+          });
+        case '/paper/accounts/1/orders':
+          return mockResponse([
+            { ...TARGET_ORDER, exitReason: 'candidate-top' },
+            { ...TARGET_ORDER, id: 12, exitReason: null },
+          ]);
+        default:
+          return mockResponse([]);
+      }
+    });
+
+    renderWithRouter(<PaperAccount />, { initialEntries: ['/paper'] });
+
+    // 表头存在
+    expect(await screen.findByText('决策理由')).toBeInTheDocument();
+    // 有值的枚举映射为中文
+    expect(screen.getAllByText('候选池首位').length).toBeGreaterThan(0);
+    // null 显示占位符（本用例有两条订单，其中一条 exitReason=null）
+    expect(screen.getAllByText('—').length).toBeGreaterThan(0);
+  });
+
+  it('落账期订单：未成交原因显示中文 label（unfilledReason 枚举映射）', async () => {
+    phase = 'ledger';
+    getMock.mockImplementation(async (url: string) => {
+      switch (url) {
+        case '/paper/accounts':
+          return mockResponse([LEDGER_ACCOUNT]);
+        case '/paper/accounts/1/report':
+          return mockResponse({
+            ...LEDGER_REPORT,
+            ledger: {
+              ...LEDGER_REPORT.ledger,
+              unfilledReasons: { 'limit-up': 1 },
+            },
+          });
+        case '/paper/accounts/1/orders':
+          return mockResponse([
+            {
+              ...FILLED_ORDER,
+              status: 'unfilled',
+              filledQty: 0,
+              fillPrice: null,
+              fee: 0,
+              unfilledReason: 'limit-up',
+              exitReason: 'rebalance',
+            },
+          ]);
+        default:
+          return mockResponse([]);
+      }
+    });
+
+    renderWithRouter(<PaperAccount />, { initialEntries: ['/paper'] });
+
+    // 订单表内「未成交原因」列显示中文
+    expect(await screen.findByText('涨停无法买入')).toBeInTheDocument();
+    // 落账期汇总区「未成交原因」也中文化
+    const ledger = await screen.findByTestId('paper-ledger-section');
+    expect(ledger.textContent).toContain('涨停无法买入');
+    // 决策理由列（filled 行被引擎归因覆盖；此处 `rebalance` ⇒ 再平衡）
+    expect(ledger.parentElement?.textContent).toContain('再平衡');
+  });
+
   it('订单表标的列：无中文名时回退显示代码（仍可点进 K 线）', async () => {
     getMock.mockImplementation(async (url: string) => {
       switch (url) {

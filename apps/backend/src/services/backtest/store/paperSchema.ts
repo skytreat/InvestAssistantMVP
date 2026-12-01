@@ -334,18 +334,116 @@ export function createPaperSchema(db: Database.Database): void {
 
 /** 幂等：给 paper_order 加 exit_reason 列 */
 function ensurePaperOrderExitReasonColumn(db: Database.Database): void {
-  const tableInfo = db.prepare('PRAGMA table_info(paper_order)').all() as Array<{ name: string }>;
-  const hasExitReason = tableInfo.some((col) => col.name === 'exit_reason');
-  if (!hasExitReason) {
+  const tableInfo = db.prepare('PRAGMA table_info(paper_order)').all() as Array<{
+    name: string;
+    type: string;
+  }>;
+  const col = tableInfo.find((c) => c.name === 'exit_reason');
+  if (col === undefined) {
     db.exec(
       'ALTER TABLE paper_order ADD COLUMN exit_reason TEXT CHECK (exit_reason IS NULL OR exit_reason IN (' +
         "'take-profit', 'stop-loss', 'momentum-decay', 'defensive-fallback'," +
         "'holding-retained', 'candidate-top', 'weak-period-exit'," +
         "'drop-from-pool', 'out-of-candidate', 'rebalance', 'rebalance-replace'," +
-        "'exit-of-backtest'" +
+        "'end-of-backtest', 'exit-of-backtest', 'manual', 'unknown'" +
         '))',
     );
+    return;
   }
+  // 列已存在（T156 旧库：无 CHECK，含 `exit-of-backtest`）⇒ 一次性幂等表重建，补上带新枚举的 CHECK。
+  // 重建后 `PRAGMA table_info` 的列类型不带 CHECK（SQLite 存的是 ALTER 时的类型串），
+  // 故只能靠表 DDL 判定；已含 `end-of-backtest` 的新 DDL 直接返回，保证幂等（不产生 schema 差异）。
+  const ddl = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'paper_order'`)
+    .get() as { sql: string | null } | undefined;
+  if ((ddl?.sql ?? '').includes("'end-of-backtest'")) return;
+  rebuildPaperOrderWithExitReasonCheck(db);
+}
+
+/**
+ * 幂等表重建：给 `paper_order` 套上带 exit_reason CHECK 的完整 DDL（新建表 → 拷数 → RENAME）
+ *
+ * ⚠️ `INTEGER PRIMARY KEY` 是 SQLite 的**隐式别名**（即 rowid），重建时必须显式还原；
+ * `AUTOINCREMENT` 由 `sqlite_sequence` 里的种子值在 DROP/RENAME 时自动接管（不丢数据）。
+ * 非主键列按**已知 shape** 还原完整类型声明（paper_order 的列由本模块 DDL 固定），
+ * 未知列（测试/手工加的）以 `TEXT` 兜底——仅用于 shape 兜底，正常部署不会遇到。
+ */
+const PAPER_ORDER_COLUMN_SHAPES: Record<string, string> = {
+  account_id: 'INTEGER NOT NULL',
+  signal_id: 'TEXT NOT NULL',
+  decision_date: 'TEXT NOT NULL',
+  trade_date: 'TEXT NOT NULL',
+  seq: 'INTEGER NOT NULL',
+  asset_code: 'TEXT NOT NULL',
+  intent_kind: "TEXT NOT NULL CHECK (intent_kind IN ('target', 'liquidate'))",
+  side: "TEXT NOT NULL CHECK (side IN ('buy', 'sell'))",
+  rebalance_mode: "TEXT NOT NULL CHECK (rebalance_mode IN ('replace', 'incremental'))",
+  target_weight: 'REAL CHECK (target_weight IS NULL OR (target_weight >= 0 AND target_weight <= 1))',
+  target_notional: 'REAL NOT NULL DEFAULT 0 CHECK (target_notional >= 0)',
+  cutoff_equity: 'REAL NOT NULL CHECK (cutoff_equity >= 0)',
+  intent_notional: 'REAL NOT NULL DEFAULT 0 CHECK (intent_notional >= 0)',
+  status: "TEXT NOT NULL CHECK (status IN ('shadow', 'pending', 'noop', 'filled', 'unfilled', 'superseded'))",
+  filled_qty: 'REAL NOT NULL DEFAULT 0 CHECK (filled_qty >= 0)',
+  fill_price: 'REAL CHECK (fill_price IS NULL OR fill_price >= 0)',
+  filled_notional: 'REAL NOT NULL DEFAULT 0 CHECK (filled_notional >= 0)',
+  fee: 'REAL NOT NULL DEFAULT 0 CHECK (fee >= 0)',
+  slippage_cost: 'REAL NOT NULL DEFAULT 0 CHECK (slippage_cost >= 0)',
+  unfilled_reason:
+    "TEXT CHECK (unfilled_reason IS NULL OR unfilled_reason IN ('suspended', 'limit-up', 'limit-down', 't-plus-1', 'no-position', 'round-lot-zero', 'below-min-notional', 'insufficient-cash', 'no-target-value', 'turnover-capped'))",
+  unfilled_detail: 'TEXT',
+  is_replayed: 'INTEGER NOT NULL DEFAULT 0 CHECK (is_replayed IN (0, 1))',
+  settled_at: 'TEXT',
+  is_deleted: 'INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1))',
+  created_at: "TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))",
+  updated_at: "TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))",
+};
+
+const EXIT_REASON_CHECK =
+  'exit_reason IS NULL OR exit_reason IN (' +
+  "'take-profit', 'stop-loss', 'momentum-decay', 'defensive-fallback'," +
+  "'holding-retained', 'candidate-top', 'weak-period-exit'," +
+  "'drop-from-pool', 'out-of-candidate', 'rebalance', 'rebalance-replace'," +
+  "'end-of-backtest', 'exit-of-backtest', 'manual', 'unknown'" +
+  ')';
+
+function rebuildPaperOrderWithExitReasonCheck(db: Database.Database): void {
+  const columns = db.prepare('PRAGMA table_info(paper_order)').all() as Array<{ name: string; pk: number }>;
+  const colDefs = columns.map((c) => {
+    if (c.name === 'id' && c.pk === 1) return '"id" INTEGER PRIMARY KEY AUTOINCREMENT';
+    const shape = PAPER_ORDER_COLUMN_SHAPES[c.name] ?? 'TEXT';
+    return `"${c.name}" ${shape}`;
+  });
+  const columnList = columns.map((c) => `"${c.name}"`).join(', ');
+  const uniqueCols = db
+    .prepare(`PRAGMA index_list(paper_order)`)
+    .all()
+    .filter((i) => (i as { unique: number }).unique === 1 && (i as { origin: string }).origin === 'u')
+    .map((i) => (i as { name: string }).name) as string[];
+  const constraintDefs = uniqueCols
+    .map((indexName) => {
+      const idxCols = db
+        .prepare(`PRAGMA index_info(${indexName})`)
+        .all()
+        .map((c) => (c as { name: string | null }).name as string)
+        .filter((n) => n !== undefined && n !== null);
+      return `UNIQUE (${idxCols.map((n) => `"${n}"`).join(', ')})`;
+    })
+    .concat(['FOREIGN KEY ("account_id") REFERENCES paper_account(id)', `CHECK (${EXIT_REASON_CHECK})`]);
+
+  const allDefs = [...colDefs, ...constraintDefs];
+  db.exec(
+    `CREATE TABLE paper_order_new (
+       ${allDefs.join(',\n       ')}
+     )`,
+  );
+  db.exec(`INSERT INTO paper_order_new (${columnList}) SELECT ${columnList} FROM paper_order`);
+  db.exec('DROP TABLE paper_order');
+  db.exec('ALTER TABLE paper_order_new RENAME TO paper_order');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_paper_order_due ON paper_order (account_id, trade_date, status)');
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_paper_order_decision ON paper_order (account_id, decision_date, status)',
+  );
+  db.exec('CREATE INDEX IF NOT EXISTS idx_paper_order_status ON paper_order (account_id, status)');
 }
 
 /** 幂等：补 idx_paper_order_status 索引 */

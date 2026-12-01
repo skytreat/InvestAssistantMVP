@@ -217,17 +217,17 @@ describe('落账期报告', () => {
       `INSERT INTO paper_order (
          account_id, signal_id, decision_date, trade_date, seq, asset_code, intent_kind, side,
          rebalance_mode, target_weight, target_notional, cutoff_equity, intent_notional,
-         status, filled_qty, filled_notional, unfilled_reason, is_replayed, is_deleted
+         status, filled_qty, fill_price, filled_notional, unfilled_reason, exit_reason, is_replayed, is_deleted
        ) VALUES (?, 'psig_ledger_1', '2026-11-05', '2026-11-06', 0, 'sh510500', 'target', 'buy',
-         'replace', 0.05, 50000, 1000000, 50000, 'unfilled', 0, 0, 'insufficient-cash', 0, 0)`,
+         'replace', 0.05, 50000, 1000000, 50000, 'unfilled', 0, 0, 0, 'insufficient-cash', 'rebalance', 0, 0)`,
     ).run(account.id);
     db.prepare(
       `INSERT INTO paper_order (
          account_id, signal_id, decision_date, trade_date, seq, asset_code, intent_kind, side,
          rebalance_mode, target_weight, target_notional, cutoff_equity, intent_notional,
-         status, filled_qty, fill_price, filled_notional, is_replayed, is_deleted
+         status, filled_qty, fill_price, filled_notional, exit_reason, is_replayed, is_deleted
        ) VALUES (?, 'psig_ledger_2', '2026-11-05', '2026-11-06', 1, 'sh510300', 'target', 'buy',
-         'replace', 1, 1000000, 1000000, 1000000, 'filled', 1000, 4, 4000, 0, 0)`,
+         'replace', 1, 1000000, 1000000, 1000000, 'filled', 1000, 4, 4000, 'rebalance', 0, 0)`,
     ).run(account.id);
 
     const report = await getPaperReport(db, 2, account.id);
@@ -245,6 +245,41 @@ describe('落账期报告', () => {
       cashLikeRatio: 0.55,
       unfilledBuyIntentRatio: 0.05,
     });
+
+    // 订单 DTO 暴露决策/成交理由（`exit_reason`）：未成交保留决策理由，成交被引擎归因覆盖
+    const orders = listPaperOrders(db, 2, account.id);
+    expect(orders).toHaveLength(2);
+    const byAsset = new Map(orders.map((o) => [o.assetCode, o]));
+    expect(byAsset.get('sh510500')?.exitReason).toBe('rebalance'); // unfilled 保留
+    expect(byAsset.get('sh510300')?.exitReason).toBe('rebalance'); // filled 覆盖（本例归因相同）
+  });
+
+  it('订单 DTO 的 exitReason：未成交保留决策理由、成交覆盖为引擎归因', async () => {
+    const account = newAccount(3);
+    db.prepare(`UPDATE paper_account SET phase = 'ledger' WHERE id = ?`).run(account.id);
+
+    db.prepare(
+      `INSERT INTO paper_order (
+         account_id, signal_id, decision_date, trade_date, seq, asset_code, intent_kind, side,
+         rebalance_mode, target_weight, target_notional, cutoff_equity, intent_notional,
+         status, unfilled_reason, exit_reason, is_replayed, is_deleted
+       ) VALUES (?, 'psig_x_1', '2026-11-05', '2026-11-06', 0, 'sh510300', 'target', 'buy',
+         'replace', 1, 1000000, 1000000, 1000000, 'unfilled', 'limit-up', 'rebalance', 0, 0)`,
+    ).run(account.id);
+    db.prepare(
+      `INSERT INTO paper_order (
+         account_id, signal_id, decision_date, trade_date, seq, asset_code, intent_kind, side,
+         rebalance_mode, target_weight, target_notional, cutoff_equity, intent_notional,
+         status, filled_qty, fill_price, filled_notional, exit_reason, is_replayed, is_deleted
+       ) VALUES (?, 'psig_x_2', '2026-11-05', '2026-11-06', 1, 'sh510500', 'liquidate', 'sell',
+         'replace', 0, 0, 1000000, 500000, 'filled', 50000, 4, 200000, 'stop-loss', 0, 0)`,
+    ).run(account.id);
+
+    const orders = listPaperOrders(db, 3, account.id);
+    const byAsset = new Map(orders.map((o) => [o.assetCode, o]));
+    expect(byAsset.get('sh510300')?.unfilledReason).toBe('limit-up');
+    expect(byAsset.get('sh510300')?.exitReason).toBe('rebalance'); // 未成交 ⇒ 保留决策理由
+    expect(byAsset.get('sh510500')?.exitReason).toBe('stop-loss'); // 成交 ⇒ 覆盖为引擎归因
   });
 });
 
