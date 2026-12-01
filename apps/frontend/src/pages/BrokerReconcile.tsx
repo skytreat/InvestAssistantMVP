@@ -125,6 +125,93 @@ const CATEGORIES = [
   'offExchange',
   'unknown',
 ] as const;
+/**
+ * 差异明细各分类的解释文案（切换下拉分类时展示）。
+ * 口径必须与后端 brokerReconcileReport.ts 的 diffCondition SQL 保持一致：
+ *  - repo / cashLikeEtf：只做资金归因，不补录（ATTRIBUTION_ONLY_EVENT_TYPES）；
+ *  - dividend：分红送股归因视图（含已配对与待补录行）；
+ *  - offExchange / unknown：不自动补录；
+ *  - unmatched / nonTrade / unrecorded：待补录。
+ */
+const CATEGORY_NOTES: Record<string, { testId: string; body: React.ReactNode }> = {
+  repo: {
+    testId: 'diff-note-repo',
+    body: (
+      <>
+        <strong>逆回购</strong>
+        ：质押式报价回购只做<strong>资金归因</strong>
+        ，不改变持仓股数，因此不补录进交易记录；本明细仅用于核对资金流水。
+      </>
+    ),
+  },
+  cashLikeEtf: {
+    testId: 'diff-note-cash-like-etf',
+    body: (
+      <>
+        <strong>货币 ETF</strong>
+        ：买卖视同现金管理，只做<strong>资金归因</strong>，不参与持仓与买卖补录；本明细仅用于核对资金流水。
+      </>
+    ),
+  },
+  dividend: {
+    testId: 'diff-note-dividend',
+    body: (
+      <>
+        <strong>分红送股</strong>
+        ：现金分红 / 送股的归因视图，含已配对与待补录行。需要补录的请切到「缺失未匹配（非成交族）」勾选，按
+        dividend / bonus 入账。
+      </>
+    ),
+  },
+  offExchange: {
+    testId: 'diff-note-off-exchange',
+    body: (
+      <>
+        <strong>场外 / 占位</strong>
+        ：场外交易、占位行或被标记忽略的行，系统<strong>不纳入</strong>业务记录与持仓计算，仅供核对留存。
+      </>
+    ),
+  },
+  unknown: {
+    testId: 'diff-note-unknown',
+    body: (
+      <>
+        <strong>未能识别</strong>
+        ：解析器无法识别事件类型的原始行，<strong>不会自动补录</strong>
+        ；若确为真实交易，请人工判断后在交易记录中录入。
+      </>
+    ),
+  },
+  unmatched: {
+    testId: 'diff-note-unmatched',
+    body: (
+      <>
+        <strong>缺失未匹配（成交族）</strong>
+        ：买卖 / 申购赎回尚未配对或置信度低；勾选补录时按净持仓回放推导买入 / 加仓 / 减仓 /
+        清仓，可逐行修正类型。
+      </>
+    ),
+  },
+  nonTrade: {
+    testId: 'non-trade-note',
+    body: (
+      <>
+        <strong>转入（转增）/ 送股 / 现金分红</strong>
+        ，不是未知成交：勾选后按 transfer / bonus / dividend 补录；现金分红可能没有股数，按分红金额补录。
+      </>
+    ),
+  },
+  unrecorded: {
+    testId: 'unrecorded-note',
+    body: (
+      <>
+        <strong>系统层缺口</strong>
+        ：这些成交在业务层（user_trade_record）尚无对应记录，摘要「缺失」即由此而来；部分行已被回填为
+        MATCHED（有成交时间），但并未真正补录。勾选后补录，摘要「缺失」随之归零。
+      </>
+    ),
+  },
+};
 const CONFIRM_TYPES = ['buy', 'add', 'reduce', 'clear'] as const;
 const CONFIRM_LABELS: Record<string, string> = { buy: '买入', add: '加仓', reduce: '减仓', clear: '清仓' };
 /**
@@ -1230,24 +1317,12 @@ export default function BrokerReconcile() {
                 </button>
               </div>
             </div>
-            {category === 'nonTrade' && (
+            {CATEGORY_NOTES[category] && (
               <p
-                data-testid="non-trade-note"
+                data-testid={CATEGORY_NOTES[category].testId}
                 style={{ fontSize: TYPO.captionSize, color: COLORS.textSecondary, margin: '6px 0 8px' }}
               >
-                <strong>转入（转增）/ 送股 / 现金分红</strong>
-                ，不是未知成交：勾选后按 transfer / bonus / dividend
-                补录；现金分红可能没有股数，按分红金额补录。
-              </p>
-            )}
-            {category === 'unrecorded' && (
-              <p
-                data-testid="unrecorded-note"
-                style={{ fontSize: TYPO.captionSize, color: COLORS.textSecondary, margin: '6px 0 8px' }}
-              >
-                <strong>系统层缺口</strong>
-                ：这些成交在业务层（user_trade_record）尚无对应记录，摘要「缺失」即由此而来；部分行已被回填为
-                MATCHED（有成交时间），但并未真正补录。勾选后补录，摘要「缺失」随之归零。
+                {CATEGORY_NOTES[category].body}
               </p>
             )}
             {diffError !== null && (

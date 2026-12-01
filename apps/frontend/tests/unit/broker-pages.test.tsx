@@ -1419,6 +1419,31 @@ describe('非成交族可见性与补录（转入 / 送股 / 分红）', () => {
     expect((screen.getAllByRole('combobox')[1] as HTMLSelectElement).value).toBe('nonTrade');
   });
 
+  it('差异明细每个分类都展示对应解释文案', async () => {
+    mockWithPending(0);
+    const user = userEvent.setup();
+    renderWithRouter(<BrokerReconcile />, { initialEntries: ['/broker/reconcile?brokerCode=gt'] });
+    await waitFor(() => expect(screen.getByText(/差额归因/)).toBeInTheDocument());
+
+    // [分类, data-testid, 该文案必须包含的关键词]
+    const cases: Array<[string, string, string]> = [
+      ['repo', 'diff-note-repo', '资金归因'],
+      ['cashLikeEtf', 'diff-note-cash-like-etf', '货币 ETF'],
+      ['dividend', 'diff-note-dividend', '分红送股'],
+      ['offExchange', 'diff-note-off-exchange', '场外'],
+      ['unknown', 'diff-note-unknown', '未能识别'],
+      ['unmatched', 'diff-note-unmatched', '成交族'],
+      ['nonTrade', 'non-trade-note', '现金分红'],
+      ['unrecorded', 'unrecorded-note', '系统层缺口'],
+    ];
+    const select = screen.getAllByRole('combobox')[1] as HTMLSelectElement;
+    for (const [cat, testId, keyword] of cases) {
+      await user.selectOptions(select, cat);
+      await waitFor(() => expect(screen.getByTestId(testId)).toBeInTheDocument());
+      expect(screen.getByTestId(testId).textContent).toContain(keyword);
+    }
+  });
+
   it('quantity=0 的现金分红也可勾选（以现金流为门槛），且类型固定不可修正', async () => {
     mockWithPending(3);
     const user = userEvent.setup();
