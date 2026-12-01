@@ -384,3 +384,78 @@ describe('matchSummary · 归因行（逆回购 / 货币 ETF）与 missing 的�
     expect(etf.total).toBe(1);
   });
 });
+
+/**
+ * unrecorded 分类：系统层缺口（成交族事实行存在，但 user_trade_record 无对应 标的+日期 活记录）。
+ * 这是「摘要 missing 有数、unmatched 明细为空」口径错位后，让缺口在明细里可见/可补录的载体。
+ * 覆盖国泰 11-30 ETF 交割单场景：行已被 L1 回填为 MATCHED，但业务层无记录 ⇒ 仍属缺口。
+ */
+describe('unrecorded 分类 · 系统层缺口可见', () => {
+  const UID = 7431;
+  const BC = 'UNRECORDED_BROKER';
+
+  beforeAll(() => {
+    db.prepare(
+      `INSERT OR IGNORE INTO user_account (id, username, password_hash, role) VALUES (?, ?, ?, 'user')`,
+    ).run(UID, `user_${UID}`, 'x');
+    // 显式保证批次存在（下钻/系统层匹配 JOIN broker_import_batch）
+    db.prepare(
+      `INSERT OR IGNORE INTO broker_import_batch
+         (id, user_id, broker_code, file_kind, file_hash, parser_version, status)
+       VALUES (1, ?, ?, 'settlement', 'unrecorded-batch', 'test', 'imported')`,
+    ).run(UID, BC);
+    // 列序（14 列）：user_id / import_batch_id(=1) / broker_code / source_kind(='broker') /
+    // event_type / asset_code / trade_date / quantity / amount / cash_flow /
+    // raw_row_json(='{}') / match_status / match_confidence / row_hash
+    const ins = db.prepare(
+      `INSERT INTO broker_trade_record
+         (user_id, import_batch_id, broker_code, source_kind, event_type, asset_code, trade_date,
+          quantity, amount, cash_flow, raw_row_json, match_status, match_confidence, row_hash, source_file)
+       VALUES (?, 1, ?, 'broker', ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, 'unrecorded.csv')`,
+    );
+    // ① 缺口：MISSING 成交族，无业务记录
+    ins.run(UID, BC, 'TRADE_BUY', 'sh600100', '2024-07-01', 100, 1000, -1000, 'MISSING', null, 'uc-1');
+    // ② 缺口（国泰场景）：MATCHED/L1 已回填时间，但业务层无记录
+    ins.run(UID, BC, 'TRADE_SELL', 'sh600101', '2024-07-02', 100, 900, 900, 'MATCHED', 'L1', 'uc-2');
+    // ③ 已补录：MISSING 成交族，但 user_trade_record 已有对应记录 → 不算缺口
+    ins.run(UID, BC, 'TRADE_BUY', 'sh600102', '2024-07-03', 100, 500, -500, 'MISSING', null, 'uc-3');
+    db.prepare(
+      `INSERT INTO user_trade_record
+         (user_id, asset_code, trade_type, trade_date, trade_time, quantity, price, fee,
+          trade_reason, is_auto_import, is_deleted)
+       VALUES (?, 'sh600102', 'buy', '2024-07-03', '09:30:00', 100, 5, 0, 'manual', 0, 0)`,
+    ).run(UID);
+    // ④ EXCLUDED 成交族 → 不算缺口
+    ins.run(UID, BC, 'TRADE_BUY', 'sh600103', '2024-07-04', 100, 100, -100, 'EXCLUDED', null, 'uc-4');
+    // ⑤ 非成交族（REPO）→ 不进 unrecorded
+    ins.run(UID, BC, 'REPO', 'sh204001', '2024-07-05', 0, 10000, 10000, 'MISSING', null, 'uc-5');
+  });
+
+  it('unrecorded 下钻只返回「成交族 + 非 EXCLUDED + 无对应业务记录」的行', () => {
+    const r = attributionDrilldown(db, UID, BC, 'unrecorded', 1, 50);
+    const assets = r.rows.map((x) => String(x.asset_code)).sort();
+    // ① sh600100（缺口）+ ② sh600101（L1 但无业务记录，仍缺口）；
+    // ③ sh600102 已有业务记录 → 排除；④ EXCLUDED → 排除；⑤ REPO 非成交族 → 排除
+    expect(assets).toEqual(['sh600100', 'sh600101']);
+    // 缺口行可能已 MATCHED（L1 回填），不再局限于 MISSING
+    const l1Row = r.rows.find((x) => String(x.asset_code) === 'sh600101');
+    expect(l1Row, 'L1 回填但无业务记录的行应可见').toBeTruthy();
+    expect(l1Row!.match_status).toBe('MATCHED');
+  });
+
+  it('已补录 / EXCLUDED / 非成交族 不进 unrecorded；负例空券商 total=0', () => {
+    const r = attributionDrilldown(db, UID, BC, 'unrecorded', 1, 50);
+    const assets = new Set(r.rows.map((x) => String(x.asset_code)));
+    expect(assets.has('sh600102')).toBe(false); // 已有业务记录
+    expect(assets.has('sh600103')).toBe(false); // EXCLUDED
+    expect(assets.has('sh204001')).toBe(false); // REPO 非成交族
+
+    const EMPTY_UID = 7432;
+    db.prepare(
+      `INSERT OR IGNORE INTO user_account (id, username, password_hash, role) VALUES (?, ?, ?, 'user')`,
+    ).run(EMPTY_UID, `user_${EMPTY_UID}`, 'x');
+    const empty = attributionDrilldown(db, EMPTY_UID, 'EMPTY_BROKER_UR', 'unrecorded', 1, 50);
+    expect(empty.total).toBe(0);
+    expect(empty.rows).toEqual([]);
+  });
+});

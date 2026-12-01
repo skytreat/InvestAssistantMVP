@@ -291,8 +291,11 @@ export function backfillTradeTime(
     else tradeByKey.set(k, [t]);
   }
 
+  // 回填只写「成交时间 + 匹配状态 + 置信度」；
+  // matched_trade_record_id 语义 = 业务记录锚点（补录/手动标记/L0 精确才写），
+  // 回填的时间源是另一条**事实行**，不得占用该字段（否则 G3 回溯与系统层缺口判定被污染）。
   const upd = db.prepare(
-    `UPDATE broker_trade_record SET trade_time = ?, match_status = ?, match_confidence = ?, matched_trade_record_id = ?
+    `UPDATE broker_trade_record SET trade_time = ?, match_status = ?, match_confidence = ?
      WHERE id = ? AND user_id = ?`,
   );
 
@@ -362,7 +365,8 @@ export function backfillTradeTime(
         matched++;
         byLevel[level]++;
         if (level !== 'L1') lowConfidence++;
-        upd.run(src.trade_time, level === 'L3' ? 'FUZZY' : 'MATCHED', level, src.id, s.id, userId);
+        // 不写 matched_trade_record_id（时间源是事实行，非业务记录锚点）
+        upd.run(src.trade_time, level === 'L3' ? 'FUZZY' : 'MATCHED', level, s.id, userId);
       }
     }
   });
@@ -370,6 +374,29 @@ export function backfillTradeTime(
 
   const unmatched = totalNeeded - matched;
   return { totalNeeded, matched, byLevel, lowConfidence, unmatched };
+}
+
+/**
+ * 存量清洗：把 L1/L2/L3 回填历史误写进 `matched_trade_record_id` 的事实行 id 置 NULL。
+ *
+ * 背景：旧版 `backfillTradeTime` 把「成交流水事实行 id」写进了本应存放**业务记录**
+ * （user_trade_record.id）的 `matched_trade_record_id`，污染 G3 回溯与系统层缺口判定。
+ * 新回填已不再写该字段；本函数清洗存量脏值，幂等（已清过的行不再命中）。
+ *
+ * 只清 `match_confidence IN ('L1','L2','L3')` 的行——这些行的 matched id 语义上只可能是
+ * 时间源事实行；补录/手动标记（confidence=NULL）与 L0 精确（confidence='L0'）写的是业务
+ * 记录 id，**不得**被误清，故排除。
+ */
+export function cleanStaleL1L3Links(db: Database.Database, userId: number, brokerCode: string): number {
+  const info = db
+    .prepare(
+      `UPDATE broker_trade_record SET matched_trade_record_id = NULL
+       WHERE user_id = ? AND broker_code = ? AND is_deleted = 0
+         AND match_confidence IN ('L1','L2','L3')
+         AND matched_trade_record_id IS NOT NULL`,
+    )
+    .run(userId, brokerCode);
+  return Number(info.changes);
 }
 
 export interface SyncSystemMatchesResult {

@@ -111,12 +111,14 @@ const ATTR_LABELS: Record<string, string> = {
   unmatched: '缺失未匹配（成交族）',
   unknown: '未能识别',
   nonTrade: '缺失未匹配（非成交族）',
+  unrecorded: '系统层缺口（待补录）',
 };
 /** 归因数值的单位：金额类按元，caliberDiff 是失配「条数」（UX-11） */
 const ATTR_UNITS: Record<string, string> = { caliberDiff: '条' };
 const CATEGORIES = [
   'unmatched',
   'nonTrade',
+  'unrecorded',
   'repo',
   'cashLikeEtf',
   'dividend',
@@ -192,7 +194,13 @@ const PENDING_PAGE_SIZE = 200;
  * - 非成交族：有股数或有现金流/金额即可（现金分红常无股数）。
  */
 function isSelectableDiffRow(r: DiffRow, category: string): boolean {
-  if (r.match_status !== 'MISSING' || !r.asset_code) return false;
+  if (!r.asset_code) return false;
+  // 系统层缺口（unrecorded）：行可能已被 L1/L2/L3 回填为 MATCHED（有成交时间），
+  // 但业务层 user_trade_record 仍无对应记录 ⇒ 允许勾选补录（confirmTrades 不受 match_status 限制）
+  if (category === 'unrecorded') {
+    return (r.quantity ?? 0) > 0 || (r.cash_flow ?? 0) > 0 || (r.amount ?? 0) > 0;
+  }
+  if (r.match_status !== 'MISSING') return false;
   if (category === 'nonTrade') {
     return (r.quantity ?? 0) > 0 || (r.cash_flow ?? 0) > 0 || (r.amount ?? 0) > 0;
   }
@@ -430,8 +438,8 @@ export default function BrokerReconcile() {
     });
   };
 
-  /** 当前分类是否允许勾选补录（成交族缺失 + 非成交族缺失） */
-  const confirmable = category === 'unmatched' || category === 'nonTrade';
+  /** 当前分类是否允许勾选补录（成交族缺失 + 非成交族缺失 + 系统层缺口） */
+  const confirmable = category === 'unmatched' || category === 'nonTrade' || category === 'unrecorded';
 
   /**
    * 行是否可勾选：
@@ -1232,6 +1240,16 @@ export default function BrokerReconcile() {
                 补录；现金分红可能没有股数，按分红金额补录。
               </p>
             )}
+            {category === 'unrecorded' && (
+              <p
+                data-testid="unrecorded-note"
+                style={{ fontSize: TYPO.captionSize, color: COLORS.textSecondary, margin: '6px 0 8px' }}
+              >
+                <strong>系统层缺口</strong>
+                ：这些成交在业务层（user_trade_record）尚无对应记录，摘要「缺失」即由此而来；部分行已被回填为
+                MATCHED（有成交时间），但并未真正补录。勾选后补录，摘要「缺失」随之归零。
+              </p>
+            )}
             {diffError !== null && (
               <p style={{ ...errorStyle, display: 'flex', alignItems: 'center', gap: 8 }} role="alert">
                 差异明细加载失败：{diffError}
@@ -1295,7 +1313,7 @@ export default function BrokerReconcile() {
               <tbody>
                 {diffRows.map((r) => (
                   <tr key={r.id}>
-                    {confirmable && r.match_status === 'MISSING' ? (
+                    {confirmable && (category === 'unrecorded' || r.match_status === 'MISSING') ? (
                       <td style={tdStyle}>
                         <input
                           type="checkbox"

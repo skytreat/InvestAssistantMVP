@@ -123,3 +123,29 @@
 **代价 / 取舍**：
 - 同类跨批次去重假设「后批次是前批次的超集或重叠子集」；若用户故意保留两份独立同价量成交（真实分笔跨导出窗口），它们必须落在**同一次导出**或**不同价量/时间/方向**才会被保留。
 - L0 精确匹配只覆盖成交族；非成交族（分红/送股/转入）仍依赖交割单兜底或人工补录。
+
+## 2026-12-01 增补：`matched_trade_record_id` 语义分离 + 存量清洗 + 系统层缺口可见
+
+**背景（生产报障）**：国泰 `2026-11-30-国泰ETF交割单.xlsx` 导入后摘要「缺失 8 条」但「差异明细」为空。
+根因：旧版 `backfillTradeTime` 把**成交流水事实行 id** 写进了本应存放**业务记录**
+（`user_trade_record.id`）的 `matched_trade_record_id`。这些交割卖出行被判 `MATCHED/L1`，
+但对应业务记录从未生成（`user_trade_record` 无此 标的+日期），于是：
+- 摘要 `matchVsSystem`（标的+日期 键级，事实侧 vs 业务侧）→ 判 8 条缺失；
+- 明细 `unmatched`（逐行 `match_status IN (MISSING,FUZZY)`）→ 这些行已 MATCHED → 空。
+两者口径不同，造成「有摘要、无明细」的观感，且缺口无法在明细里补录。
+
+**增补决策**：
+
+1. **语义分离**：`matched_trade_record_id` 只由 补录 / 手动标记 / L0 精确匹配 写入（业务记录锚点）。
+   `backfillTradeTime` L1/L2/L3 **不再写**该列，只写 `trade_time + match_status + match_confidence`。
+2. **存量清洗**：新增幂等 `cleanStaleL1L3Links`，把历史 `match_confidence IN (L1,L2,L3)` 且该列非空
+   的行置 NULL；`L0`/`NULL` 置信度（业务记录锚点）不清。挂在导入三路由与 `/run` 修复链，
+   顺序：`去重 → 清洗 → 回填 → L0 精确匹配 → 出报告`。
+   生产实测：118 条 L1 脏值全部「matched_id 确为现存事实行」且 0 条「撞上有业务记录」→ 置 NULL 无副作用。
+3. **系统层缺口可见**：差异明细新增分类 `unrecorded`（成交族、非 EXCLUDED、
+   `NOT EXISTS` 对应 `user_trade_record`），可下钻、可勾选补录；补录后摘要「缺失」归零。
+
+**代价 / 取舍**：
+- `unrecorded` 行可能是 `MATCHED/L1`（已回填时间）但无业务记录 —— 前端需允许这类行勾选补录
+  （`confirmTrades` 本就不受 `match_status` 限制），与「逐行 MISSING」的 `unmatched` 口径区分开。
+- 读点（L0 占用查询 / 补录拦截）保留 `match_confidence IN (L0, NULL)` 过滤作双保险；清洗后该过滤天然不命中脏值。

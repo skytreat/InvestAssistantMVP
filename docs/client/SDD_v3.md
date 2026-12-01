@@ -399,7 +399,7 @@ type BrokerEventType =
   - 命中写 `match_status='MATCHED'`、`match_confidence='L0'`、`matched_trade_record_id=业务记录 id`
 - **兜底匹配**：交割单 `MISSING` 行按 `标的 + 日期` 命中既有业务记录（仅 `MATCHED` / `L0`，不写 `matched_trade_record_id`），保持 T124 原有行为
 
-`/api/broker-reconcile/run` 与三个导入确认路由统一执行：`去重 → 回填 → L0 精确匹配 → 出报告`。
+`/api/broker-reconcile/run` 与三个导入确认路由统一执行：`去重 → 清洗存量 L1-L3 脏锚点 → 回填 → L0 精确匹配 → 出报告`。
 
 ### 5.3 成交时间回填
 
@@ -421,6 +421,13 @@ type BrokerEventType =
 **低置信度匹配（L2/L3）必须单列统计**（Requirements `INV-S2-61d`）。
 
 **回填只写成交时间**，其余字段以交割单为准（交割单信息更全：资金发生数、资金余额、费用明细、证券余额）。
+
+**`matched_trade_record_id` 语义分离（V3.3 增量，2026-12-01）**：
+
+- 该列本义 = 事实行 → **业务记录** `user_trade_record.id` 的 G3 回溯锚点，**只有**补录（`confirmTrades`）/ 手动标记（`/diff/:id/match`）/ L0 精确匹配 才写它。
+- **回填 L1/L2/L3 不再写该列**（其时间源是另一条**事实行**，非业务记录；旧版曾误写事实行 id，污染 G3 回溯与系统层缺口判定）。回填只写 `trade_time + match_status + match_confidence`。
+- **存量清洗**：`cleanStaleL1L3Links`（幂等）把历史 `match_confidence IN ('L1','L2','L3')` 且该列非空的行置 NULL；`L0`/`NULL` 置信度（业务记录锚点）**不清**。
+- **系统层缺口可见**：`matchVsSystem` 的「缺失」口径（标的+日期 无对应业务记录）此前只在摘要呈现、明细为空；现新增差异明细分类 **`unrecorded`**（成交族、非 EXCLUDED、`NOT EXISTS` 对应 `user_trade_record`），让缺口可下钻、可勾选补录，补录后摘要「缺失」归零。
 
 ### 5.4 同券商多文件的账户合并
 
