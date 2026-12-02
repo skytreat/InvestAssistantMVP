@@ -10,7 +10,7 @@ import {
   PAPER_UNFILLED_REASON_LABEL,
   paperExitReasonLabel,
   paperUnfilledReasonLabel,
-} from '../../../backend/src/services/paper/paperReasons';
+} from './paper/paperReasons';
 import {
   buttonDisabledStyle,
   buttonStyle,
@@ -500,7 +500,7 @@ export default function PaperAccount() {
                 <div style={{ fontSize: TYPO.smallSize, color: COLORS.textSecondary }}>
                   未成交原因：
                   {Object.entries(report.ledger.unfilledReasons)
-                    .map(([k, v]) => `${PAPER_UNFILLED_REASON_LABEL[k] ?? k} ${v}`)
+                    .map(([k, v]) => `${PAPER_UNFILLED_REASON_LABEL[k] ?? k} ×${v}`)
                     .join(' / ') || '—'}
                 </div>
               </div>

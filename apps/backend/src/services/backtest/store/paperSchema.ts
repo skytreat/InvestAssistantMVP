@@ -428,7 +428,23 @@ function rebuildPaperOrderWithExitReasonCheck(db: Database.Database): void {
         .filter((n) => n !== undefined && n !== null);
       return `UNIQUE (${idxCols.map((n) => `"${n}"`).join(', ')})`;
     })
-    .concat(['FOREIGN KEY ("account_id") REFERENCES paper_account(id)', `CHECK (${EXIT_REASON_CHECK})`]);
+    .concat([`CHECK (${EXIT_REASON_CHECK})`]);
+
+  // FK 防御：正常部署链路 `paper_account` 必然存在（建表脚本先建它、隔离校验会挡住改名）。
+  // 但万一不存在，硬编码 `REFERENCES paper_account(id)` 会让 CREATE 直接抛错、迁移卡死。
+  // 这里从 `PRAGMA foreign_key_list` 动态拼 FK（旧表无 FK 时自然省略），保证重建不因外键缺失而不可回退。
+  const foreignKeys = db.prepare('PRAGMA foreign_key_list(paper_order)').all() as Array<{
+    id: number;
+    from: string;
+    table: string;
+    to: string | null;
+  }>;
+  for (const fk of foreignKeys) {
+    if (fk.table === 'paper_account') {
+      const to = fk.to ?? 'id';
+      constraintDefs.push(`FOREIGN KEY ("${fk.from}") REFERENCES ${fk.table}("${to}")`);
+    }
+  }
 
   const allDefs = [...colDefs, ...constraintDefs];
   db.exec(
