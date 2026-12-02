@@ -380,7 +380,10 @@ export async function runPaperDecision(
   const filledOrders = loadFilledOrders(db, accountId, replayStart);
   for (const o of filledOrders) {
     if (!strategy.onFill) continue; // wufu / combo / buy-and-hold 无 onFill，零影响
-    // 旧数据无 exit_reason（T156 之前）⇒ 兜底 `rebalance`（与结算还原口径一致，不误触冷却）
+    // 旧数据无 exit_reason（T156 之前）⇒ 兜底 `rebalance`：
+    // ① 它是 CHECK 白名单内的合法值（`unknown` 等未登记值会被 DB 拒写）；
+    // ② 与 settle `targetsFromOrders` 还原建仓归因的兜底口径一致（`?? 'rebalance'`），
+    //    保证同一旧订单在「回放喂 onFill」与「结算还原」两条路径下解读相同。
     strategy.onFill({
       date: o.trade_date,
       symbol: o.asset_code,
