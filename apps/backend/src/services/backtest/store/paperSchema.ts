@@ -447,19 +447,27 @@ function rebuildPaperOrderWithExitReasonCheck(db: Database.Database): void {
   }
 
   const allDefs = [...colDefs, ...constraintDefs];
-  db.exec(
-    `CREATE TABLE paper_order_new (
-       ${allDefs.join(',\n       ')}
-     )`,
-  );
-  db.exec(`INSERT INTO paper_order_new (${columnList}) SELECT ${columnList} FROM paper_order`);
-  db.exec('DROP TABLE paper_order');
-  db.exec('ALTER TABLE paper_order_new RENAME TO paper_order');
-  db.exec('CREATE INDEX IF NOT EXISTS idx_paper_order_due ON paper_order (account_id, trade_date, status)');
-  db.exec(
-    'CREATE INDEX IF NOT EXISTS idx_paper_order_decision ON paper_order (account_id, decision_date, status)',
-  );
-  db.exec('CREATE INDEX IF NOT EXISTS idx_paper_order_status ON paper_order (account_id, status)');
+  // 🔒 表重建的 DDL 4 步（CREATE → 拷数 → DROP → RENAME）+ 索引补建**必须**包在单事务里
+  // （AGENTS.md：禁止直接 DROP 旧表，必须先 INSERT 再 DROP，且包在 db.transaction()）。
+  // SQLite 的 DDL 是可事务化的（CREATE/DROP/ALTER/INSERT 都支持 BEGIN/COMMIT），
+  // 任何一步失败整体回滚 ⇒ 旧表原样保留、不产生半拉子状态、可重入。
+  // PRAGMA 读（table_info / index_list / foreign_key_list）是只读内省，留在事务外。
+  const runRebuild = db.transaction(() => {
+    db.exec(
+      `CREATE TABLE paper_order_new (
+         ${allDefs.join(',\n       ')}
+       )`,
+    );
+    db.exec(`INSERT INTO paper_order_new (${columnList}) SELECT ${columnList} FROM paper_order`);
+    db.exec('DROP TABLE paper_order');
+    db.exec('ALTER TABLE paper_order_new RENAME TO paper_order');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_paper_order_due ON paper_order (account_id, trade_date, status)');
+    db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_paper_order_decision ON paper_order (account_id, decision_date, status)',
+    );
+    db.exec('CREATE INDEX IF NOT EXISTS idx_paper_order_status ON paper_order (account_id, status)');
+  });
+  runRebuild.immediate();
 }
 
 /** 幂等：补 idx_paper_order_status 索引 */

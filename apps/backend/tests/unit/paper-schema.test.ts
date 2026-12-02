@@ -31,6 +31,144 @@ function masterSnapshot(db: Database.Database) {
     .all();
 }
 
+/** 构造 T156 旧库形态：5 张 paper 表（`exit_reason` 列已 ALTER 加过、**无** CHECK）+ 存量数据 */
+function seedT156LegacyPaperDb(): Database.Database {
+  const db = new Database(':memory:');
+  db.pragma('foreign_keys = ON');
+  db.exec(`
+    CREATE TABLE paper_account (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      strategy_id TEXT NOT NULL,
+      strategy_version TEXT NOT NULL,
+      strategy_name TEXT NOT NULL,
+      name TEXT NOT NULL,
+      params_json TEXT NOT NULL,
+      rules_json TEXT NOT NULL,
+      fee_config_id INTEGER,
+      fee_snapshot_json TEXT NOT NULL,
+      phase TEXT NOT NULL DEFAULT 'shadow' CHECK (phase IN ('shadow', 'ledger')),
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'closed')),
+      initial_cash REAL NOT NULL CHECK (initial_cash > 0),
+      cash REAL NOT NULL CHECK (cash >= -0.01),
+      start_date TEXT,
+      ledger_start_date TEXT,
+      last_decision_date TEXT,
+      last_settled_date TEXT,
+      benchmark_asset_code TEXT NOT NULL DEFAULT 'sh510300',
+      is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (fee_config_id) REFERENCES paper_fee_config(id)
+    );
+    CREATE TABLE paper_position (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      account_id INTEGER NOT NULL,
+      asset_code TEXT NOT NULL,
+      qty REAL NOT NULL DEFAULT 0 CHECK (qty >= 0),
+      avg_cost REAL NOT NULL DEFAULT 0 CHECK (avg_cost >= 0),
+      cost_basis REAL NOT NULL DEFAULT 0 CHECK (cost_basis >= 0),
+      closeable_qty REAL NOT NULL DEFAULT 0 CHECK (closeable_qty >= 0 AND closeable_qty <= qty),
+      last_buy_date TEXT,
+      last_price REAL,
+      last_price_date TEXT,
+      is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      UNIQUE (account_id, asset_code),
+      FOREIGN KEY (account_id) REFERENCES paper_account(id)
+    );
+    CREATE TABLE paper_equity (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      account_id INTEGER NOT NULL,
+      trade_date TEXT NOT NULL,
+      equity REAL NOT NULL CHECK (equity >= -0.01),
+      cash REAL NOT NULL CHECK (cash >= -0.01),
+      risk_mv REAL NOT NULL DEFAULT 0,
+      cash_mv REAL NOT NULL DEFAULT 0,
+      exposure REAL NOT NULL DEFAULT 0,
+      benchmark_close REAL,
+      benchmark_stale INTEGER NOT NULL DEFAULT 0 CHECK (benchmark_stale IN (0, 1)),
+      drawdown_ratio REAL,
+      stale_symbol_count INTEGER NOT NULL DEFAULT 0,
+      is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      UNIQUE (account_id, trade_date),
+      FOREIGN KEY (account_id) REFERENCES paper_account(id)
+    );
+    CREATE TABLE paper_fee_config (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER,
+      broker_name TEXT,
+      name TEXT NOT NULL,
+      commission_rate REAL NOT NULL DEFAULT 0.0001 CHECK (commission_rate >= 0 AND commission_rate <= 0.003),
+      min_commission REAL NOT NULL DEFAULT 5 CHECK (min_commission >= 0 AND min_commission <= 100),
+      stamp_duty_rate REAL NOT NULL DEFAULT 0 CHECK (stamp_duty_rate >= 0 AND stamp_duty_rate <= 0.001),
+      transfer_fee_rate REAL NOT NULL DEFAULT 0 CHECK (transfer_fee_rate >= 0 AND transfer_fee_rate <= 0.001),
+      slippage_rate REAL NOT NULL DEFAULT 0.0001 CHECK (slippage_rate >= 0 AND slippage_rate <= 0.02),
+      lot_size INTEGER NOT NULL DEFAULT 100 CHECK (lot_size >= 1 AND lot_size <= 1000),
+      min_notional REAL NOT NULL DEFAULT 10 CHECK (min_notional >= 0 AND min_notional <= 10000),
+      price_limit_pct REAL NOT NULL DEFAULT 0.10 CHECK (price_limit_pct >= 0 AND price_limit_pct <= 0.5),
+      is_system_default INTEGER NOT NULL DEFAULT 0 CHECK (is_system_default IN (0, 1)),
+      is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+    CREATE TABLE paper_order (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      account_id INTEGER NOT NULL,
+      signal_id TEXT NOT NULL,
+      decision_date TEXT NOT NULL,
+      trade_date TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      asset_code TEXT NOT NULL,
+      intent_kind TEXT NOT NULL CHECK (intent_kind IN ('target', 'liquidate')),
+      side TEXT NOT NULL CHECK (side IN ('buy', 'sell')),
+      rebalance_mode TEXT NOT NULL CHECK (rebalance_mode IN ('replace', 'incremental')),
+      target_weight REAL CHECK (target_weight IS NULL OR (target_weight >= 0 AND target_weight <= 1)),
+      target_notional REAL NOT NULL DEFAULT 0 CHECK (target_notional >= 0),
+      cutoff_equity REAL NOT NULL CHECK (cutoff_equity >= 0),
+      intent_notional REAL NOT NULL DEFAULT 0 CHECK (intent_notional >= 0),
+      status TEXT NOT NULL CHECK (status IN ('shadow', 'pending', 'noop', 'filled', 'unfilled', 'superseded')),
+      filled_qty REAL NOT NULL DEFAULT 0 CHECK (filled_qty >= 0),
+      fill_price REAL CHECK (fill_price IS NULL OR fill_price >= 0),
+      filled_notional REAL NOT NULL DEFAULT 0 CHECK (filled_notional >= 0),
+      fee REAL NOT NULL DEFAULT 0 CHECK (fee >= 0),
+      slippage_cost REAL NOT NULL DEFAULT 0 CHECK (slippage_cost >= 0),
+      unfilled_reason TEXT,
+      unfilled_detail TEXT,
+      is_replayed INTEGER NOT NULL DEFAULT 0 CHECK (is_replayed IN (0, 1)),
+      settled_at TEXT,
+      is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      UNIQUE (account_id, signal_id),
+      UNIQUE (account_id, decision_date, asset_code),
+      FOREIGN KEY (account_id) REFERENCES paper_account(id)
+    );
+  `);
+  // T156 的旧 ALTER：无 CHECK、枚举仅到 `exit-of-backtest`
+  db.exec('ALTER TABLE paper_order ADD COLUMN exit_reason TEXT');
+
+  // 存量数据
+  db.prepare(
+    `INSERT INTO paper_account (
+       id, user_id, strategy_id, strategy_version, strategy_name, name,
+       params_json, rules_json, fee_snapshot_json, initial_cash, cash, benchmark_asset_code
+     ) VALUES (1, 1, 's', 'v', 'n', 'a', '{}', '{}', '{}', 100, 100, 'sh510300')`,
+  ).run();
+  db.prepare(
+    `INSERT INTO paper_order (
+       account_id, signal_id, decision_date, trade_date, seq, asset_code,
+       intent_kind, side, rebalance_mode, target_weight, target_notional,
+       cutoff_equity, intent_notional, status, exit_reason
+     ) VALUES (1, 'psig_1_2026-11-06_sh510300', '2026-11-06', '2026-11-09', 0, 'sh510300',
+               'target', 'buy', 'replace', 1, 1000000, 1000000, 1000000, 'filled', 'rebalance')`,
+  ).run();
+  return db;
+}
+
 describe('paper schema', () => {
   it('建表幂等：连续两次 createPaperSchema 不产生 schema 差异', () => {
     const db = freshDb();
@@ -134,140 +272,7 @@ describe('paper schema', () => {
   });
 
   it('exit_reason CHECK 迁移幂等：旧库形态（T156 无 CHECK 枚举）建表后重建到新 CHECK，且二次建表零差异', () => {
-    // 构造 T156 旧库形态：`exit_reason` 列已存在（ALTER 加的、**无** CHECK）
-    const db = new Database(':memory:');
-    db.pragma('foreign_keys = ON');
-    db.exec(`
-      CREATE TABLE paper_account (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER NOT NULL,
-        strategy_id TEXT NOT NULL,
-        strategy_version TEXT NOT NULL,
-        strategy_name TEXT NOT NULL,
-        name TEXT NOT NULL,
-        params_json TEXT NOT NULL,
-        rules_json TEXT NOT NULL,
-        fee_config_id INTEGER,
-        fee_snapshot_json TEXT NOT NULL,
-        phase TEXT NOT NULL DEFAULT 'shadow' CHECK (phase IN ('shadow', 'ledger')),
-        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'closed')),
-        initial_cash REAL NOT NULL CHECK (initial_cash > 0),
-        cash REAL NOT NULL CHECK (cash >= -0.01),
-        start_date TEXT,
-        ledger_start_date TEXT,
-        last_decision_date TEXT,
-        last_settled_date TEXT,
-        benchmark_asset_code TEXT NOT NULL DEFAULT 'sh510300',
-        is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        FOREIGN KEY (fee_config_id) REFERENCES paper_fee_config(id)
-      );
-      CREATE TABLE paper_position (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        account_id INTEGER NOT NULL,
-        asset_code TEXT NOT NULL,
-        qty REAL NOT NULL DEFAULT 0 CHECK (qty >= 0),
-        avg_cost REAL NOT NULL DEFAULT 0 CHECK (avg_cost >= 0),
-        cost_basis REAL NOT NULL DEFAULT 0 CHECK (cost_basis >= 0),
-        closeable_qty REAL NOT NULL DEFAULT 0 CHECK (closeable_qty >= 0 AND closeable_qty <= qty),
-        last_buy_date TEXT,
-        last_price REAL,
-        last_price_date TEXT,
-        is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        UNIQUE (account_id, asset_code),
-        FOREIGN KEY (account_id) REFERENCES paper_account(id)
-      );
-      CREATE TABLE paper_equity (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        account_id INTEGER NOT NULL,
-        trade_date TEXT NOT NULL,
-        equity REAL NOT NULL CHECK (equity >= -0.01),
-        cash REAL NOT NULL CHECK (cash >= -0.01),
-        risk_mv REAL NOT NULL DEFAULT 0,
-        cash_mv REAL NOT NULL DEFAULT 0,
-        exposure REAL NOT NULL DEFAULT 0,
-        benchmark_close REAL,
-        benchmark_stale INTEGER NOT NULL DEFAULT 0 CHECK (benchmark_stale IN (0, 1)),
-        drawdown_ratio REAL,
-        stale_symbol_count INTEGER NOT NULL DEFAULT 0,
-        is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        UNIQUE (account_id, trade_date),
-        FOREIGN KEY (account_id) REFERENCES paper_account(id)
-      );
-      CREATE TABLE paper_fee_config (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER,
-        broker_name TEXT,
-        name TEXT NOT NULL,
-        commission_rate REAL NOT NULL DEFAULT 0.0001 CHECK (commission_rate >= 0 AND commission_rate <= 0.003),
-        min_commission REAL NOT NULL DEFAULT 5 CHECK (min_commission >= 0 AND min_commission <= 100),
-        stamp_duty_rate REAL NOT NULL DEFAULT 0 CHECK (stamp_duty_rate >= 0 AND stamp_duty_rate <= 0.001),
-        transfer_fee_rate REAL NOT NULL DEFAULT 0 CHECK (transfer_fee_rate >= 0 AND transfer_fee_rate <= 0.001),
-        slippage_rate REAL NOT NULL DEFAULT 0.0001 CHECK (slippage_rate >= 0 AND slippage_rate <= 0.02),
-        lot_size INTEGER NOT NULL DEFAULT 100 CHECK (lot_size >= 1 AND lot_size <= 1000),
-        min_notional REAL NOT NULL DEFAULT 10 CHECK (min_notional >= 0 AND min_notional <= 10000),
-        price_limit_pct REAL NOT NULL DEFAULT 0.10 CHECK (price_limit_pct >= 0 AND price_limit_pct <= 0.5),
-        is_system_default INTEGER NOT NULL DEFAULT 0 CHECK (is_system_default IN (0, 1)),
-        is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-      );
-      CREATE TABLE paper_order (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        account_id INTEGER NOT NULL,
-        signal_id TEXT NOT NULL,
-        decision_date TEXT NOT NULL,
-        trade_date TEXT NOT NULL,
-        seq INTEGER NOT NULL,
-        asset_code TEXT NOT NULL,
-        intent_kind TEXT NOT NULL CHECK (intent_kind IN ('target', 'liquidate')),
-        side TEXT NOT NULL CHECK (side IN ('buy', 'sell')),
-        rebalance_mode TEXT NOT NULL CHECK (rebalance_mode IN ('replace', 'incremental')),
-        target_weight REAL CHECK (target_weight IS NULL OR (target_weight >= 0 AND target_weight <= 1)),
-        target_notional REAL NOT NULL DEFAULT 0 CHECK (target_notional >= 0),
-        cutoff_equity REAL NOT NULL CHECK (cutoff_equity >= 0),
-        intent_notional REAL NOT NULL DEFAULT 0 CHECK (intent_notional >= 0),
-        status TEXT NOT NULL CHECK (status IN ('shadow', 'pending', 'noop', 'filled', 'unfilled', 'superseded')),
-        filled_qty REAL NOT NULL DEFAULT 0 CHECK (filled_qty >= 0),
-        fill_price REAL CHECK (fill_price IS NULL OR fill_price >= 0),
-        filled_notional REAL NOT NULL DEFAULT 0 CHECK (filled_notional >= 0),
-        fee REAL NOT NULL DEFAULT 0 CHECK (fee >= 0),
-        slippage_cost REAL NOT NULL DEFAULT 0 CHECK (slippage_cost >= 0),
-        unfilled_reason TEXT,
-        unfilled_detail TEXT,
-        is_replayed INTEGER NOT NULL DEFAULT 0 CHECK (is_replayed IN (0, 1)),
-        settled_at TEXT,
-        is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        UNIQUE (account_id, signal_id),
-        UNIQUE (account_id, decision_date, asset_code),
-        FOREIGN KEY (account_id) REFERENCES paper_account(id)
-      );
-    `);
-    // T156 的旧 ALTER：无 CHECK、枚举仅到 `exit-of-backtest`
-    db.exec('ALTER TABLE paper_order ADD COLUMN exit_reason TEXT');
-
-    // 存量数据在迁移前后保留
-    db.prepare(
-      `INSERT INTO paper_account (
-         id, user_id, strategy_id, strategy_version, strategy_name, name,
-         params_json, rules_json, fee_snapshot_json, initial_cash, cash, benchmark_asset_code
-       ) VALUES (1, 1, 's', 'v', 'n', 'a', '{}', '{}', '{}', 100, 100, 'sh510300')`,
-    ).run();
-    db.prepare(
-      `INSERT INTO paper_order (
-         account_id, signal_id, decision_date, trade_date, seq, asset_code,
-         intent_kind, side, rebalance_mode, target_weight, target_notional,
-         cutoff_equity, intent_notional, status, exit_reason
-       ) VALUES (1, 'psig_1_2026-11-06_sh510300', '2026-11-06', '2026-11-09', 0, 'sh510300',
-                 'target', 'buy', 'replace', 1, 1000000, 1000000, 1000000, 'filled', 'rebalance')`,
-    ).run();
+    const db = seedT156LegacyPaperDb();
 
     // 第一次建表 ⇒ 触发一次性重建（新 CHECK）
     createPaperSchema(db);
@@ -298,6 +303,36 @@ describe('paper schema', () => {
     // 第二次建表 ⇒ 完全幂等（零差异）
     createPaperSchema(db);
     expect(masterSnapshot(db)).toEqual(afterFirst);
+    db.close();
+  });
+
+  it('exit_reason 重建是原子的：事务内任一步失败 ⇒ 旧表原样保留、不产生半拉子状态', () => {
+    const db = seedT156LegacyPaperDb();
+
+    // 占掉 `paper_order_new` 这个名字（CREATE TABLE 非 IF NOT EXISTS 会失败），
+    // 让重建事务在第一步就抛错，验证「任一步失败 ⇒ 整体回滚、旧表原样保留」。
+    db.exec('CREATE TABLE paper_order_new (id INTEGER PRIMARY KEY AUTOINCREMENT, evil INTEGER)');
+
+    expect(() => createPaperSchema(db)).toThrow(); // 重建事务失败（paper_order_new 已被占用）
+
+    // 原子性断言：失败后旧表 `paper_order` 必须原样保留（行还在、`exit_reason` 仍是旧形态）
+    const row = db
+      .prepare('SELECT exit_reason FROM paper_order WHERE signal_id = ?')
+      .get('psig_1_2026-11-06_sh510300') as { exit_reason: string | null };
+    expect(row.exit_reason).toBe('rebalance'); // 数据没丢
+    const stillOld = db
+      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'paper_order'`)
+      .get() as { sql: string | null };
+    expect(stillOld.sql ?? '').not.toContain("'end-of-backtest'"); // 没被重建（无新 CHECK）
+    expect((db.prepare(`SELECT COUNT(*) AS n FROM paper_order`).get() as { n: number }).n).toBe(1);
+
+    // 清理占位表后，重建可以成功（幂等可重入）
+    db.exec('DROP TABLE paper_order_new');
+    createPaperSchema(db);
+    const after = db
+      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'paper_order'`)
+      .get() as { sql: string | null };
+    expect(after.sql ?? '').toContain("'end-of-backtest'"); // 重建成功、新 CHECK 生效
     db.close();
   });
 
