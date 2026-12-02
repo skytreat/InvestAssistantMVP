@@ -43,7 +43,7 @@ import {
   type StepBacktestDayArgs,
 } from '../backtest/engine.js';
 import { findBarByDate } from '../backtest/marketPanel.js';
-import type { Strategy, TargetPosition, TargetSet } from '../backtest/strategy/types.js';
+import type { EntryReason, Strategy, TargetPosition, TargetSet } from '../backtest/strategy/types.js';
 import type { Fill, SkippedOrder, TradeRules } from '../backtest/execution/simulator.js';
 import type { Bar, SuspensionOptions } from '../backtest/types.js';
 import { writeSystemLog } from '../logger.js';
@@ -96,6 +96,8 @@ interface OrderRow {
   target_notional: number | null;
   cutoff_equity: number;
   seq: number;
+  /** 决策日即写入的决策理由（`runPaperDecision` upsert）；旧数据无此列时 `undefined` */
+  exit_reason?: string | null;
 }
 
 interface PositionRow {
@@ -181,7 +183,8 @@ function targetsFromOrders(rows: readonly OrderRow[]): TargetSet | null {
       symbol: row.asset_code,
       ...(row.target_weight !== null ? { targetWeight: row.target_weight } : {}),
       targetNotional: row.target_notional ?? 0,
-      reason: 'rebalance',
+      // 决策日已存建仓归因 ⇒ 还原给引擎（旧数据无此列 ⇒ 兜底 `rebalance`，与回放口径一致）
+      reason: (row.exit_reason ?? 'rebalance') as EntryReason,
     }));
   return { targets, mode: rows[0]?.rebalance_mode ?? 'replace' };
 }
@@ -379,7 +382,7 @@ function writeSettleDay(args: {
           Math.abs(fill.qty * fill.price),
           fill.fee,
           fill.slippageCost,
-          fill.reason ?? null, // exit_reason：undefined → null（符合 CHECK）
+          fill.reason ?? null, // 成交归因覆盖决策理由（与回测 `bt_order.exit_reason` 同口径）
           null, // unfilled_reason
           null,
           nowText,
@@ -401,7 +404,7 @@ function writeSettleDay(args: {
           0,
           0,
           0,
-          null, // exit_reason
+          row.exit_reason ?? null, // 未成交：保留决策理由，便于追溯「为什么买/卖、为何没成交」
           skip.reason,
           skip.detail ?? null,
           nowText,
@@ -420,7 +423,7 @@ function writeSettleDay(args: {
         0,
         0,
         0,
-        null, // exit_reason
+        row.exit_reason ?? null, // noop（无需调整）：同样保留决策理由
         null,
         null,
         nowText,

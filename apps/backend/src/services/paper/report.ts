@@ -39,6 +39,8 @@ export interface PaperOrderDto {
   slippageCost: number;
   unfilledReason: string | null;
   unfilledDetail: string | null;
+  /** 决策/成交理由（`exit_reason`：决策日即写，成交时被引擎归因覆盖；未成交保留） */
+  exitReason: string | null;
   isReplayed: boolean;
   settledAt: string | null;
 }
@@ -88,6 +90,7 @@ interface PaperOrderRow {
   slippage_cost: number;
   unfilled_reason: string | null;
   unfilled_detail: string | null;
+  exit_reason: string | null;
   is_replayed: number;
   settled_at: string | null;
 }
@@ -115,6 +118,7 @@ function toOrderDto(r: PaperOrderRow): PaperOrderDto {
     slippageCost: r.slippage_cost,
     unfilledReason: r.unfilled_reason,
     unfilledDetail: r.unfilled_detail,
+    exitReason: r.exit_reason,
     isReplayed: r.is_replayed === 1,
     settledAt: r.settled_at,
   };

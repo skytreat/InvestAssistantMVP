@@ -134,6 +134,8 @@ describe('影子决策', () => {
     expect(row.settled_at).toBeNull();
     expect(row.cutoff_equity).toBeCloseTo(1_000_000, 6);
     expect(row.intent_notional).toBeCloseTo(1_000_000, 6);
+    // 决策理由：决策日即写（买入 = 策略建仓归因；buy-and-hold 固定 `rebalance`）
+    expect(row.exit_reason).toBe('rebalance');
 
     // S2 Gate：影子期不写持仓 / 净值
     expect(count('paper_position')).toBe(0);
@@ -157,6 +159,55 @@ describe('影子决策', () => {
     expect(count('paper_order')).toBe(before);
     expect(count('paper_position')).toBe(0);
     expect(count('paper_equity')).toBe(0);
+  });
+
+  it('决策理由持久化：清仓行写退出归因、目标行写建仓归因', async () => {
+    const account = newAccount(1);
+    db.prepare(`UPDATE paper_account SET start_date = '2026-11-02' WHERE id = ?`).run(account.id);
+
+    // 手造一条 11-02 的 filled 清仓（让回放喂 onFill；buy-and-hold 无 onFill，零影响），
+    // 再塞一个**不在策略目标里**的持仓 sh510500（行情已装载）⇒ `replace` 模式必然产出清仓行
+    const sellSignal = paperSignalId(account.id, '2026-11-02', 'sh510300');
+    db.prepare(
+      `INSERT INTO paper_order (
+         account_id, signal_id, decision_date, trade_date, seq, asset_code, intent_kind, side,
+         rebalance_mode, target_weight, target_notional, cutoff_equity, intent_notional,
+         status, filled_qty, fill_price, filled_notional, fee, exit_reason, settled_at
+       ) VALUES (?, ?, '2026-11-02', '2026-11-03', 0, 'sh510300', 'liquidate', 'sell',
+         'replace', 0, 0, 1000000, 1000000, 'filled', 100, 4, 400, 1, 'stop-loss', '2026-11-03 17:04:00')`,
+    ).run(account.id, sellSignal);
+    db.prepare(
+      `INSERT INTO paper_position (
+         account_id, asset_code, qty, avg_cost, cost_basis, closeable_qty, last_buy_date,
+         last_price, last_price_date, is_deleted
+       ) VALUES (?, 'sh510500', 1000, 5, 5000, 1000, '2026-11-03', 5, '2026-11-03', 0)`,
+    ).run(account.id);
+
+    const outcome = await runPaperDecision(db, account.id, makeDeps(makeData()));
+    expect(outcome.status).toBe('done');
+    if (outcome.status !== 'done') return;
+
+    const rows = db
+      .prepare(
+        `SELECT asset_code, intent_kind, side, exit_reason FROM paper_order
+          WHERE account_id = ? AND decision_date = '2026-11-06' ORDER BY asset_code`,
+      )
+      .all(account.id) as Array<{
+      asset_code: string;
+      intent_kind: string;
+      side: string;
+      exit_reason: string | null;
+    }>;
+    // sh510300：目标买入 ⇒ 建仓归因（buy-and-hold 固定 `rebalance`）
+    const targetRow = rows.find((r) => r.asset_code === 'sh510300');
+    expect(targetRow?.intent_kind).toBe('target');
+    expect(targetRow?.side).toBe('buy');
+    expect(targetRow?.exit_reason).toBe('rebalance');
+    // sh510500：不在 targets 的持仓 ⇒ `replace` 清仓 ⇒ 缺省退出归因 `rebalance-replace`
+    const liquidateRow = rows.find((r) => r.asset_code === 'sh510500');
+    expect(liquidateRow?.intent_kind).toBe('liquidate');
+    expect(liquidateRow?.side).toBe('sell');
+    expect(liquidateRow?.exit_reason).toBe('rebalance-replace');
   });
 
   it('消失的目标行标 superseded', async () => {

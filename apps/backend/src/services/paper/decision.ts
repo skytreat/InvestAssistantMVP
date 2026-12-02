@@ -92,6 +92,8 @@ interface DraftOrder {
   targetWeight: number | null;
   targetNotional: number;
   intentNotional: number;
+  /** 决策理由（`exit_reason` 列）：决策日即写，结算成交时覆盖为引擎归因，未成交保留供追溯 */
+  exitReason: string | null;
 }
 
 function loadAccount(db: Database.Database, accountId: number): DecisionAccountRow {
@@ -190,13 +192,19 @@ function draftOrders(args: {
 
     const currentValue = portfolio.position(t.symbol).qty * (prices.get(t.symbol) ?? 0);
     const delta = targetNotional - currentValue;
+    // 卖出侧优先用策略给的退出归因（`TargetSet.exitReasons`），缺失回退 `rebalance-replace`
+    // （与回测引擎 simulator 的口径一致）；买入侧用策略给的建仓归因
+    const side: 'buy' | 'sell' = delta >= 0 ? 'buy' : 'sell';
+    const exitReason =
+      side === 'sell' ? (targets.exitReasons?.[t.symbol] ?? 'rebalance-replace') : (t.reason ?? 'rebalance');
     drafts.push({
       assetCode: t.symbol,
       intentKind: 'target',
-      side: delta >= 0 ? 'buy' : 'sell',
+      side,
       targetWeight: typeof t.targetWeight === 'number' ? t.targetWeight : null,
       targetNotional,
       intentNotional: Math.abs(delta),
+      exitReason,
     });
   }
 
@@ -211,6 +219,7 @@ function draftOrders(args: {
         targetWeight: 0,
         targetNotional: 0,
         intentNotional: currentValue,
+        exitReason: targets.exitReasons?.[pos.symbol] ?? 'rebalance-replace',
       });
     }
   }
@@ -371,6 +380,10 @@ export async function runPaperDecision(
   const filledOrders = loadFilledOrders(db, accountId, replayStart);
   for (const o of filledOrders) {
     if (!strategy.onFill) continue; // wufu / combo / buy-and-hold 无 onFill，零影响
+    // 旧数据无 exit_reason（T156 之前）⇒ 兜底 `rebalance`：
+    // ① 它是 CHECK 白名单内的合法值（`unknown` 等未登记值会被 DB 拒写）；
+    // ② 与 settle `targetsFromOrders` 还原建仓归因的兜底口径一致（`?? 'rebalance'`），
+    //    保证同一旧订单在「回放喂 onFill」与「结算还原」两条路径下解读相同。
     strategy.onFill({
       date: o.trade_date,
       symbol: o.asset_code,
@@ -378,7 +391,7 @@ export async function runPaperDecision(
       qty: o.filled_qty,
       price: o.fill_price,
       fee: o.fee,
-      reason: o.exit_reason ?? 'unknown',
+      reason: o.exit_reason ?? 'rebalance',
     });
   }
 
@@ -440,8 +453,8 @@ export async function runPaperDecision(
     INSERT INTO paper_order (
       account_id, signal_id, decision_date, trade_date, seq, asset_code,
       intent_kind, side, rebalance_mode, target_weight, target_notional,
-      cutoff_equity, intent_notional, status, is_replayed, is_deleted
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
+      cutoff_equity, intent_notional, status, exit_reason, is_replayed, is_deleted
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
     ON CONFLICT(account_id, signal_id) DO UPDATE SET
       trade_date = excluded.trade_date,
       seq = excluded.seq,
@@ -453,6 +466,7 @@ export async function runPaperDecision(
       cutoff_equity = excluded.cutoff_equity,
       intent_notional = excluded.intent_notional,
       status = excluded.status,
+      exit_reason = excluded.exit_reason,
       is_deleted = 0,
       updated_at = datetime('now', 'localtime')
   `);
@@ -493,6 +507,7 @@ export async function runPaperDecision(
         cutoffEquity,
         d.intentNotional,
         orderStatus,
+        d.exitReason,
       );
     });
 

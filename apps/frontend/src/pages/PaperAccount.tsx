@@ -6,6 +6,7 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import Spinner from '../components/Spinner';
 import AssetLink from '../components/AssetLink';
 import { COLORS, SPACING, TYPO } from '../theme/tokens';
+import { paperExitReasonLabel, paperUnfilledReasonLabel } from './paper/paperReasons';
 import {
   buttonDisabledStyle,
   buttonStyle,
@@ -68,6 +69,8 @@ interface PaperOrderDto {
   fillPrice: number | null;
   fee: number;
   unfilledReason: string | null;
+  /** 决策/成交理由（后端 `paper_order.exit_reason`；旧数据 / 未结算时为 null） */
+  exitReason?: string | null;
 }
 
 interface PaperPositionDto {
@@ -487,13 +490,13 @@ export default function PaperAccount() {
                 <div style={subTitleStyle}>
                   订单状态：
                   {Object.entries(report.ledger.orderCounts)
-                    .map(([k, v]) => `${k} ${v}`)
+                    .map(([k, v]) => `${ORDER_STATUS_LABEL[k as PaperOrderDto['status']] ?? k} ${v}`)
                     .join(' / ') || '—'}
                 </div>
                 <div style={{ fontSize: TYPO.smallSize, color: COLORS.textSecondary }}>
                   未成交原因：
                   {Object.entries(report.ledger.unfilledReasons)
-                    .map(([k, v]) => `${k} ${v}`)
+                    .map(([k, v]) => `${paperUnfilledReasonLabel(k)} ×${v}`)
                     .join(' / ') || '—'}
                 </div>
               </div>
@@ -546,6 +549,7 @@ function OrderTable({ rows }: { rows: readonly PaperOrderDto[] }) {
             <th style={thStyle}>成交数量</th>
             <th style={thStyle}>成交价</th>
             <th style={thStyle}>费用</th>
+            <th style={thStyle}>决策理由</th>
             <th style={thStyle}>未成交原因</th>
           </tr>
         </thead>
@@ -563,12 +567,14 @@ function OrderTable({ rows }: { rows: readonly PaperOrderDto[] }) {
               <td style={tdStyle}>{o.filledQty === 0 ? '—' : money(o.filledQty)}</td>
               <td style={tdStyle}>{o.fillPrice === null ? '—' : o.fillPrice.toFixed(4)}</td>
               <td style={tdStyle}>{o.fee === 0 ? '—' : money(o.fee)}</td>
-              <td style={tdStyle}>{o.unfilledReason ?? '—'}</td>
+              {/* 决策理由：成交后被引擎归因覆盖（如「止损」），未成交 / 无需调整时保留决策日理由 */}
+              <td style={tdStyle}>{paperExitReasonLabel(o.exitReason)}</td>
+              <td style={tdStyle}>{paperUnfilledReasonLabel(o.unfilledReason)}</td>
             </tr>
           ))}
           {rows.length === 0 && (
             <tr>
-              <td colSpan={9} style={{ ...tdStyle, color: COLORS.textMuted }}>
+              <td colSpan={10} style={{ ...tdStyle, color: COLORS.textMuted }}>
                 暂无记录
               </td>
             </tr>

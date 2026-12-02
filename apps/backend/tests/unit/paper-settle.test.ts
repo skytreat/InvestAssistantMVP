@@ -165,6 +165,8 @@ describe('结算落账', () => {
     expect(order.filled_qty).toBe(249_900);
     expect(order.filled_notional).toBeCloseTo(249_900 * 4.0004, 2);
     expect(order.fee).toBeCloseTo(Math.max(5, 249_900 * 4.0004 * 0.0001), 2);
+    // 成交归因覆盖决策理由：买入 fill.reason = 策略建仓归因（buy-and-hold 固定 `rebalance`）
+    expect(order.exit_reason).toBe('rebalance');
 
     const pos = db
       .prepare('SELECT * FROM paper_position WHERE account_id = ? AND is_deleted = 0')
@@ -206,6 +208,9 @@ describe('结算落账', () => {
       .prepare(`SELECT * FROM paper_order WHERE account_id = ? AND side = 'sell'`)
       .get(id) as any;
     expect(sell.status).toBe('filled');
+    // 卖出归因：清仓行（intent_kind='liquidate'）结算时 fill.reason = `rebalance-replace`
+    // （`targetsFromOrders` 只还原 target 行的 reason；liquidate 行缺省回退，与 simulator 口径一致）
+    expect(sell.exit_reason).toBe('rebalance-replace');
 
     const rows = db
       .prepare('SELECT trade_date FROM paper_equity WHERE account_id = ? ORDER BY trade_date')
@@ -227,6 +232,8 @@ describe('结算落账', () => {
     const order = db.prepare('SELECT * FROM paper_order WHERE account_id = ?').get(id) as any;
     expect(order.status).toBe('unfilled');
     expect(order.unfilled_reason).toBe('limit-up');
+    // 未成交：决策理由保留（买入 fill 未发生，`exit_reason` = 决策日写入的建仓归因）
+    expect(order.exit_reason).toBe('rebalance');
     const pendingLeft = db
       .prepare(`SELECT COUNT(*) AS n FROM paper_order WHERE account_id = ? AND status = 'pending'`)
       .get(id) as { n: number };
