@@ -69,9 +69,10 @@ const OUT_DIR = path.resolve('data/dm-diagnose');
  * 🔴 锚点随基线切换更新：
  *   - ADR-022（跑赢档 + vol(0.12)）：`final=2363029.30 / 4657 笔`
  *   - ADR-024（+ 基准破位切防御 th=-0.5 + 债券）：`final=2189713.16 / 4680 笔`
+ *   - ADR-032（+ 缺省补 3 类数据质量：冷却/停牌/涨跌停）：`final=2290201.17 / 4617 笔`
  * 改任一默认参数都必须同步改这里。
  */
-const BASELINE = { finalEquity: 2_189_713.16, trades: 4680 };
+const BASELINE = { finalEquity: 2_290_201.17, trades: 4617 };
 
 type Layer = 'dailyChange' | 'ma' | 'wsmRange' | 'rsrsRange' | 'benchmark';
 type Disabled = ReadonlySet<Layer>;
@@ -1070,6 +1071,9 @@ async function main(): Promise<void> {
   // 可选：`DM_DIAGNOSE_GROUP=<key>` 只跑指定 BACKTEST_GROUPS 组（其余组跳过），
   // 用于重测单个实验组（如 ADR-030 修正 resolve 后重测 bt-breakout-hard）。
   const groupFilter = process.env.DM_DIAGNOSE_GROUP ?? '';
+  // 可选：`DM_DIAGNOSE_FAST=1` 跳过 L1 / 空仓归因 / 相关性 / IC / 落盘，只跑基线自证 + BACKTEST_GROUPS
+  //（用于快速实测某个 overrides 实验组对基线的影响，省去全套诊断的 30s+）。
+  const fastMode = process.env.DM_DIAGNOSE_FAST === '1';
   /** 基准过滤用真实指数序列（与策略 `ctx.indexSeries` 同源），不是 ETF 价格。 */
   const benchmarkPrices = toPriceBars(data.indexBars?.get(BENCHMARK_SYMBOL) ?? data.benchmarkBars);
   console.log(
@@ -1098,36 +1102,40 @@ async function main(): Promise<void> {
     stats: FilterStats;
   }[] = [];
   const perDayMap = new Map<string, Map<string, DayStat>>();
-  for (const g of L1_GROUPS) {
-    const { stats, perDay } = computeFilterStats(data, p, benchmarkPrices, new Set(g.disabled));
-    l1Rows.push({ key: g.key, label: g.label, stats });
-    perDayMap.set(g.key, perDay);
-    console.log(
-      `L1 ${g.label}: 无候选天 ${pct(stats.daysNoCandidate / stats.days)} / ` +
-        `有候选天 ${pct(stats.passDayRatio)} / 平均通过 ${stats.avgPassing.toFixed(2)} 只`,
-    );
+  if (!fastMode) {
+    for (const g of L1_GROUPS) {
+      const { stats, perDay } = computeFilterStats(data, p, benchmarkPrices, new Set(g.disabled));
+      l1Rows.push({ key: g.key, label: g.label, stats });
+      perDayMap.set(g.key, perDay);
+      console.log(
+        `L1 ${g.label}: 无候选天 ${pct(stats.daysNoCandidate / stats.days)} / ` +
+          `有候选天 ${pct(stats.passDayRatio)} / 平均通过 ${stats.avgPassing.toFixed(2)} 只`,
+      );
+    }
   }
 
   // ── 诊断 1：空仓归因（默认组） ──
   const fullPerDay = perDayMap.get('full');
-  if (!fullPerDay) throw new Error('缺少 full 组统计');
   let cashDays = 0;
   let cashNoCandidate = 0;
   let cashHasCandidate = 0;
   const cashByYear = new Map<string, { total: number; noCandidate: number }>();
-  for (const point of baselineResult.equity) {
-    const isCash = point.riskMv === 0 && point.cashMv === 0;
-    if (!isCash) continue;
-    cashDays += 1;
-    const day = fullPerDay.get(point.date);
-    const noCand = day === undefined || day.passCount === 0;
-    if (noCand) cashNoCandidate += 1;
-    else cashHasCandidate += 1;
-    const year = point.date.slice(0, 4);
-    const bucket = cashByYear.get(year) ?? { total: 0, noCandidate: 0 };
-    bucket.total += 1;
-    if (noCand) bucket.noCandidate += 1;
-    cashByYear.set(year, bucket);
+  if (!fastMode) {
+    if (!fullPerDay) throw new Error('缺少 full 组统计');
+    for (const point of baselineResult.equity) {
+      const isCash = point.riskMv === 0 && point.cashMv === 0;
+      if (!isCash) continue;
+      cashDays += 1;
+      const day = fullPerDay.get(point.date);
+      const noCand = day === undefined || day.passCount === 0;
+      if (noCand) cashNoCandidate += 1;
+      else cashHasCandidate += 1;
+      const year = point.date.slice(0, 4);
+      const bucket = cashByYear.get(year) ?? { total: 0, noCandidate: 0 };
+      bucket.total += 1;
+      if (noCand) bucket.noCandidate += 1;
+      cashByYear.set(year, bucket);
+    }
   }
 
   // ── 诊断 1：参数化回测（只有 3 层可用参数表达） ──
@@ -1145,18 +1153,20 @@ async function main(): Promise<void> {
 
   // ── 诊断 2：相关性 ──
   const symbols = [...POOL_ORDER];
-  const returnsAll = new Map<string, Map<string, number>>();
-  for (const s of symbols) returnsAll.set(s, dailyReturns(data.signalBars.get(s) ?? [], START, END));
-  const corrAll = correlationOf(symbols, returnsAll);
-
-  const years = ['2019', '2020', '2021', '2022', '2023', '2024', '2025', '2026'];
+  let corrAll: CorrResult = { matrix: [], avgPairwise: 0, minPair: null, maxPair: null };
   const corrByYear: Record<string, CorrResult> = {};
-  for (const y of years) {
-    const from = `${y}-01-01`;
-    const to = `${y}-12-31`;
-    const returns = new Map<string, Map<string, number>>();
-    for (const s of symbols) returns.set(s, dailyReturns(data.signalBars.get(s) ?? [], from, to));
-    corrByYear[y] = correlationOf(symbols, returns);
+  if (!fastMode) {
+    const returnsAll = new Map<string, Map<string, number>>();
+    for (const s of symbols) returnsAll.set(s, dailyReturns(data.signalBars.get(s) ?? [], START, END));
+    corrAll = correlationOf(symbols, returnsAll);
+    const years = ['2019', '2020', '2021', '2022', '2023', '2024', '2025', '2026'];
+    for (const y of years) {
+      const from = `${y}-01-01`;
+      const to = `${y}-12-31`;
+      const returns = new Map<string, Map<string, number>>();
+      for (const s of symbols) returns.set(s, dailyReturns(data.signalBars.get(s) ?? [], from, to));
+      corrByYear[y] = correlationOf(symbols, returns);
+    }
   }
 
   // ── 诊断 2：IC ──
@@ -1179,57 +1189,65 @@ async function main(): Promise<void> {
   };
 
   const icRows: Record<string, Record<string, Record<string, IcSummary>>> = {};
-  for (const [scoreName, scoreFn] of [
-    ['wsm', wsmScore],
-    ['rsrs', rsrsScore],
-  ] as const) {
-    icRows[scoreName] = {};
-    for (const period of ['all', 'segA', 'segB']) {
-      const [from, to] =
-        period === 'segA'
-          ? [SEG_A_START, SEG_A_END]
-          : period === 'segB'
-            ? [SEG_B_START, SEG_B_END]
-            : [START, END];
-      icRows[scoreName][period] = {};
-      for (const h of [5, 10, 20]) {
-        const series = computeIc(data, p, scoreFn, h, from, to);
-        const summary = summarizeIc(series.values);
-        icRows[scoreName][period][String(h)] = summary;
-        console.log(
-          `IC ${scoreName} h=${h} ${period}: n=${summary.n} mean=${f3(summary.mean)} ` +
-            `std=${f3(summary.std)} icir=${f3(summary.icir)} pos=${pct(summary.posRatio)} t=${f3(summary.tStat)}`,
-        );
+  if (!fastMode) {
+    for (const [scoreName, scoreFn] of [
+      ['wsm', wsmScore],
+      ['rsrs', rsrsScore],
+    ] as const) {
+      icRows[scoreName] = {};
+      for (const period of ['all', 'segA', 'segB']) {
+        const [from, to] =
+          period === 'segA'
+            ? [SEG_A_START, SEG_A_END]
+            : period === 'segB'
+              ? [SEG_B_START, SEG_B_END]
+              : [START, END];
+        icRows[scoreName][period] = {};
+        for (const h of [5, 10, 20]) {
+          const series = computeIc(data, p, scoreFn, h, from, to);
+          const summary = summarizeIc(series.values);
+          icRows[scoreName][period][String(h)] = summary;
+          console.log(
+            `IC ${scoreName} h=${h} ${period}: n=${summary.n} mean=${f3(summary.mean)} ` +
+              `std=${f3(summary.std)} icir=${f3(summary.icir)} pos=${pct(summary.posRatio)} t=${f3(summary.tStat)}`,
+          );
+        }
       }
     }
   }
 
-  // ── 落盘 ──
-  fs.mkdirSync(OUT_DIR, { recursive: true });
-  const payload = {
-    generatedAt: new Date().toISOString(),
-    range: { start: START, end: END },
-    baseline: { finalEquity: bm.finalEquity, trades: baselineResult.trades.length, ok: baselineOk },
-    diagnosis1: {
-      l1Groups: l1Rows,
-      cashAttribution: {
-        cashDays,
-        cashNoCandidate,
-        cashHasCandidate,
-        totalDays: baselineResult.equity.length,
-        byYear: [...cashByYear.entries()].map(([year, v]) => ({ year, ...v })),
+  // ── 落盘（fast 模式跳过：只关心 BACKTEST_GROUPS 的 stdout，不写 diagnose.json）──
+  if (!fastMode) {
+    fs.mkdirSync(OUT_DIR, { recursive: true });
+    const payload = {
+      generatedAt: new Date().toISOString(),
+      range: { start: START, end: END },
+      baseline: { finalEquity: bm.finalEquity, trades: baselineResult.trades.length, ok: baselineOk },
+      diagnosis1: {
+        l1Groups: l1Rows,
+        cashAttribution: {
+          cashDays,
+          cashNoCandidate,
+          cashHasCandidate,
+          totalDays: baselineResult.equity.length,
+          byYear: [...cashByYear.entries()].map(([year, v]) => ({ year, ...v })),
+        },
+        backtestGroups: btRows,
       },
-      backtestGroups: btRows,
-    },
-    diagnosis2: {
-      pool: symbols,
-      corrAll,
-      corrByYear,
-      ic: icRows,
-    },
-  };
-  fs.writeFileSync(path.join(OUT_DIR, 'diagnose.json'), JSON.stringify(payload, null, 2), 'utf8');
-  console.log(`DONE in ${((Date.now() - t0) / 1000).toFixed(1)}s -> ${path.join(OUT_DIR, 'diagnose.json')}`);
+      diagnosis2: {
+        pool: symbols,
+        corrAll,
+        corrByYear,
+        ic: icRows,
+      },
+    };
+    fs.writeFileSync(path.join(OUT_DIR, 'diagnose.json'), JSON.stringify(payload, null, 2), 'utf8');
+    console.log(
+      `DONE in ${((Date.now() - t0) / 1000).toFixed(1)}s -> ${path.join(OUT_DIR, 'diagnose.json')}`,
+    );
+  } else {
+    console.log(`FAST DONE in ${((Date.now() - t0) / 1000).toFixed(1)}s（跳过 L1/空仓/相关性/IC/落盘）`);
+  }
 }
 
 main().catch((err) => {

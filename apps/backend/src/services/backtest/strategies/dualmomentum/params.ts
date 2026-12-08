@@ -154,6 +154,16 @@ export interface DualMomentumParams {
    * 避免阈值附近的信号抖动产生大量换手（§13.1 已证摩擦是主要成本）。
    */
   benchmarkBreakoutHysteresis: number;
+  /**
+   * 档 3 重建路径补回 3 类数据质量/纪律过滤（ADR-032；缺省 `true` = 跑赢档缺省基线采纳新锚点）。
+   *
+   * 背景：档 3 路径（`index.ts`）只判 3 条件（动量区间 / 次槽 / 基准门槛），
+   * **不判**完整过滤链的 `COOLDOWN` / `SUSPENDED` / `AT_LIMIT`（MA 趋势 + 日涨跌幅仍按
+   * ADR-030 路线 A 旁路）。缺省 `true` 后，档 3 路径在动量排序之外补判这 3 类。
+   * 实测（真库）：CAGR 10.57%→11.20%（+0.63pp）/ MDD 18.97%→18.96% / 交易 4680→4617。
+   * ⚠️ 显式 `false` 可回到旧基线（final=2,189,713.16，仅供对照）。
+   */
+  enforceDataQuality: boolean;
 }
 
 export const DUALMOMENTUM_DEFAULTS: Readonly<DualMomentumParams> = {
@@ -224,6 +234,8 @@ export const DUALMOMENTUM_DEFAULTS: Readonly<DualMomentumParams> = {
   benchmarkBreakoutThreshold: -0.5,
   /** 缺省 0.3 = 切回股票需基准动量回升到 threshold+0.3 */
   benchmarkBreakoutHysteresis: 0.3,
+  /** ADR-032：缺省 true = 跑赢档缺省基线采纳新锚点（CAGR 11.20% / 交易 4617）；显式 false 回到旧基线 */
+  enforceDataQuality: true,
 };
 
 export const DUALMOMENTUM_PARAM_SCHEMA: ParamField[] = [
@@ -745,6 +757,14 @@ export const DUALMOMENTUM_PARAM_SCHEMA: ParamField[] = [
     step: 0.1,
     description: '切到防御后，基准动量需回升到 threshold+hysteresis 以上才切回股票（抑制换手）',
   },
+  {
+    key: 'enforceDataQuality',
+    label: '档 3 路径补判数据质量/纪律过滤（ADR-032；缺省 true = 已采纳）',
+    type: 'boolean',
+    default: DUALMOMENTUM_DEFAULTS.enforceDataQuality,
+    description:
+      '缺省 true：档 3 重建路径（soft/scored 跑赢档）在动量排序外补判 COOLDOWN/SUSPENDED/AT_LIMIT 三类（冷却/停牌/涨跌停）；MA 趋势 + 日涨跌幅仍按 ADR-030 路线 A 旁路。关闭（false）可回到旧基线（final=2,189,713.16，仅供对照）',
+  },
 ];
 
 function num(raw: Readonly<Record<string, unknown>>, key: string, fallback: number): number {
@@ -880,8 +900,7 @@ export function resolveDualMomentumParams(
       src.benchmarkGateMode === 'hard' || src.benchmarkGateMode === 'soft'
         ? src.benchmarkGateMode
         : d.benchmarkGateMode,
-    scoreMode:
-      src.scoreMode === 'and' || src.scoreMode === 'scored' ? src.scoreMode : d.scoreMode,
+    scoreMode: src.scoreMode === 'and' || src.scoreMode === 'scored' ? src.scoreMode : d.scoreMode,
     momentumDecayExit: bool(src, 'momentumDecayExit', d.momentumDecayExit),
     decayRankThreshold: Math.max(1, int(src, 'decayRankThreshold', d.decayRankThreshold)),
     // 追踪止盈（§12.5 第 4 条；缺省 false = DAS 基线固定止盈 + 冷却，逐位不变）
@@ -912,6 +931,8 @@ export function resolveDualMomentumParams(
       0,
       num(src, 'benchmarkBreakoutHysteresis', d.benchmarkBreakoutHysteresis),
     ),
+    // ADR-032：档 3 路径补判 3 类数据质量/纪律过滤；缺省 false = 跑赢档缺省基线不变
+    enforceDataQuality: bool(src, 'enforceDataQuality', d.enforceDataQuality),
   };
 }
 

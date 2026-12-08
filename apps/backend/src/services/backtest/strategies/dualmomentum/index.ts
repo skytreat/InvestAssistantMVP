@@ -244,7 +244,7 @@ function createDualMomentumStrategy(): ReturnType<typeof defineStrategy> {
 
   return defineStrategy({
     id: 'dualmomentum',
-    version: 'das-3.2',
+    version: 'das-3.3',
     name: '双动量轮动（DAS-3.1）',
     paramSchema: DUALMOMENTUM_PARAM_SCHEMA,
     // 默认参数下 DAS 的指标预热是 60 根；参数放大时同步放大
@@ -392,6 +392,19 @@ function createDualMomentumStrategy(): ReturnType<typeof defineStrategy> {
         for (const symbol of pool) {
           const day = dayBySymbol.get(symbol);
           if (!day || day.bars.length === 0) continue;
+          // ADR-032：enforceDataQuality 时补判 3 类数据质量/纪律过滤（COOLDOWN/SUSPENDED/AT_LIMIT）
+          // —— 完整链（`evaluateL1Filters`）里这三类与 MA/日涨跌幅 同处一条短路链，
+          //    但 ADR-030 路线 A 只接受旁路 MA + 日涨跌幅，故此处仅补这 3 类。
+          if (p.enforceDataQuality) {
+            if (cooling.has(symbol)) continue; // COOLDOWN
+            if (!day.hasBar || day.snapshotPrice === null || !(day.snapshotPrice > 0)) {
+              continue; // SUSPENDED
+            }
+            const dqPrice = day.snapshotPrice;
+            const dqUp = day.prevCloseAdj * (1 + DEFAULT_LIMIT_RATIO);
+            const dqDown = day.prevCloseAdj * (1 - DEFAULT_LIMIT_RATIO);
+            if (dqPrice >= dqUp || dqPrice <= dqDown) continue; // AT_LIMIT
+          }
           const ind = calcIndicators(day.bars, p);
           const primary = slots.primary === 'wsm' ? ind.wsm : ind.nday;
           const secondary = slots.secondary === 'rsrs' ? ind.rsrs : ind.wsm;
