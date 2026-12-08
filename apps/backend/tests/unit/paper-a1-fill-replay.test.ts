@@ -97,7 +97,7 @@ beforeEach(() => {
        id, user_id, strategy_id, strategy_version, strategy_name, name, params_json,
        rules_json, fee_snapshot_json, initial_cash, cash, benchmark_asset_code, phase, status
      ) VALUES (
-       1, 1, 'dualmomentum', 'das-3.2', '双动量', 'acc', '{}', '{}', '{}',
+       1, 1, 'dualmomentum', 'das-3.3', '双动量', 'acc', '{}', '{}', '{}',
        1000000, 1000000, 'sh510300', 'ledger', 'active'
      )`,
   ).run();

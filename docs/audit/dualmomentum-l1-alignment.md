@@ -239,7 +239,7 @@ D1 是为「未来出现非 `O=H=L=C` 形态的占位 bar」预留的正确性�
 
 | 位置 | 状态 |
 |---|---|
-| `apps/backend/src/services/backtest/strategies/dualmomentum/index.ts` | `Strategy` 适配器：`id=dualmomentum`、`version=das-3.2`（2026-11-13 因 ADR-022/024 语义变更升版）、`priceMode=open`、`warmupDays=60` |
+| `apps/backend/src/services/backtest/strategies/dualmomentum/index.ts` | `Strategy` 适配器：`id=dualmomentum`、`version=das-3.3`（2026-11-13 因 ADR-022/024/032 三次语义变更升版）、`priceMode=open`、`warmupDays=60` |
 | `apps/backend/src/services/backtest/strategies/dualmomentum/params.ts` | 参数 schema；默认值**引用** `l1/params.ts` 锁定常量，不另抄 |
 | `apps/backend/src/services/backtest/cli.ts` | 回测入口注册；fixed 模式装载池内 7 只 + `sh000300` 指数轨 |
 | `apps/backend/src/services/paper/strategies.ts` | 纸面白名单注册（方案 D 降级，见 §9） |
@@ -254,7 +254,7 @@ DAS §4.3「停牌当日订单失效、不顺延」由执行层 `simulator` 的 
 
 #### 启动步骤
 
-1. **建户**：纸面账户页新建，策略选 `DualMomentum`，**版本必须是 `das-3.2`**（ADR-022/024 两次语义变更后升版）；
+1. **建户**：纸面账户页新建，策略选 `DualMomentum`，**版本必须是 `das-3.3`**（ADR-022/024/032 三次语义变更后升版）；
    初始资金自定；基准资产 `sh510300`（账户层超额口径，见 §9.4）。
 2. **参数**：**不填即用 ADR-024 基线**（跑赢档 + vol(0.12) + 基准破位切防御 th=−0.5 + 十年国债 `sh511260`）。
    建户时缺省值会被**冻结进 `paper_account.params_json`** ⇒ 之后上游改缺省值**不影响已有账户**（符合 D4 的可复现要求）。
@@ -271,7 +271,8 @@ DAS §4.3「停牌当日订单失效、不顺延」由执行层 `simulator` 的 
 
 | 项 | 纸面实际 | 说明 |
 |---|---|---|
-| 止盈 / 再平衡 / 高水位止损 / 止损止盈冷却 | **永不触发** | §9.2 四条；回放期空组合 + 不调 `onFill` ⇒ 状态无法累积 |
+| 止盈 / 再平衡 / 高水位止损 | ✅ **A1 后可用（L2 本就生效）** | 三者是 L2 退出，看持仓+价格；ADR-025 A1 回放喂 `onFill` 后建仓日/高水位可从历史 `filled` 订单重建 |
+| 止损 / 止盈冷却 | ✅ **A1 + ADR-032 后生效** | 写入靠 `onFill`（A1 回放历史 `filled` 订单）；读取在 L1 `cooling`；ADR-032 缺省 `enforceDataQuality=true` 后档 3 路径也读 `cooling` |
 | **基准破位切防御** | ✅ **能真实工作** | §9.2 例外：只依赖每日行情算出的基准动量 + `decide()` 内维护的状态位，**不依赖成交事件** |
 | 成本止损 / 超配减仓 / 池内选股与权重分配 | ✅ 可用 | 只读 `costBasis` / 持仓市值 |
 
@@ -282,7 +283,12 @@ DAS §4.3「停牌当日订单失效、不顺延」由执行层 `simulator` 的 
 | # | 问题 | 后果 |
 |---|---|---|
 | 1 | `paperStrategySymbols('dualmomentum')` 原只返回 7 只池，**不含防御标的** | 破位触发 ⇒ 目标指向无行情标的 ⇒ 坏订单/抛错。已修为 `[...POOL_ORDER, DUALMOMENTUM_DEFAULTS.defensiveSymbol]` + 装载建户参数显式指定的 `defensiveSymbol` |
-| 2 | 版本号未随 ADR-022/024 升版 | 违反 D4「不做隐式升级」⇒ 升 `das-3.2`（本地/生产无既有账户，无迁移负担） |
+| 2 | 版本号未随 ADR-022/024 升版 | 违反 D4「不做隐式升级」⇒ 升 `das-3.2`（后随 ADR-032 再升 `das-3.3`；本地/生产无既有账户，无迁移负担） |
+
+> ✅ **本节状态（2026-11-13 更新）**：原文描述的「四条永不触发」是 **ADR-025 A1 之前**的状态。
+> A1（PR #179，喂 `onFill` 历史回放）+ **ADR-032**（缺省补 3 类数据质量过滤，档 3 路径读 `cooling`）后，
+> **止盈/再平衡/高水位止损（L2 本就生效）与止损/止盈冷却（A1 写入 + ADR-032 读取）均已可工作**。
+> 下方为**历史留档**（保留以便追溯），当前结论以本条横幅为准；残留边界：旧订单无 `exit_reason` 回放兜底 `rebalance`（不触发冷却）。
 
 ## 9. 纸面账户已知不保真（方案 D：显式接受，不修公共回放）
 
@@ -299,16 +305,16 @@ DualMomentum 的 L2 是**有状态**的（建仓日、高水位、冷却表）�
 **方案 D 的处置**：`params.ts` 与适配器内的 L2 规则**全部保留**（回测需要），纸面只是跑不全；
 `paper/decision.ts` 的公共回放机制一行不改，wufu / combo 路径不受影响。
 
-### 9.2 四条永不触发的规则
+### 9.2 四条规则的纸面状态（A1 前 → A1/ADR-032 后）
 
-| 规则 | 纸面实际结果 | 原因 |
+| 规则 | A1 前（历史） | A1 / ADR-032 后（当前） |
 |---|---|---|
-| 止盈（持有 ≥5 交易日且含费收益 ≥30%） | **永不触发** | `entryDate` 为空 → 兜底为 `asOf` → `days_since_entry=0` |
-| 再平衡（跌出候选且持有 ≥5 交易日） | **永不触发** | 同上，`days_since_entry` 恒为 0 |
-| 高水位止损（自持有期最高收盘回撤 ≥12%） | **永不触发** | `highWater` 为空 → 兜底取当日收盘 → 回撤恒为 0 |
-| 止损 / 止盈冷却（3 / 5 交易日） | **永不生效** | 回放不调用 `onFill` → 冷却表恒为空 |
+| 止盈（持有 ≥5 交易日且含费收益 ≥30%） | 永不触发（`entryDate` 兜底为 `asOf`） | ✅ 生效：A1 回放喂 `onFill` 重建 `entryDate` |
+| 再平衡（跌出候选且持有 ≥5 交易日） | 永不触发（同上） | ✅ 生效：同上 |
+| 高水位止损（自持有期最高收盘回撤 ≥12%） | 永不触发（`highWater` 兜底取当日收盘） | ✅ 生效：A1 回放重建 `highWater` |
+| 止损 / 止盈冷却（3 / 5 交易日） | 永不生效（回放不调 `onFill`，冷却表恒空） | ✅ 生效：A1 写入 + ADR-032 缺省档 3 路径读 `cooling` |
 
-纸面仍可用的部分：成本止损（只读 `costBasis`）、超配减仓（只读持仓市值）、池内选股与权重分配。
+纸面仍可用的部分（本就生效）：成本止损（只读 `costBasis`）、超配减仓（只读持仓市值）、池内选股与权重分配。
 
 **✅ 例外（ADR-024，2026-11-13 补测）**：「**基准破位切防御**」**在纸面里能真实工作**——
 它只依赖①每日行情算出的基准动量（`benchmarkPrimary`）与②`decide()` 内逐日维护的状态位
@@ -320,7 +326,7 @@ DualMomentum 的 L2 是**有状态**的（建仓日、高水位、冷却表）�
 | 破位开（ADR-024 缺省） | `[{"s":"sh511260","r":"defensive-fallback"}]` |
 | 破位关（`threshold=0` + `defensiveSymbol=''`） | `[{"s":"sh513100","r":"candidate-top"},{"s":"sh513500","r":"candidate-top"}]` |
 
-⇒ 破位切防御是**纸面里唯一能真实工作的 L2 退出规则**；其余四条仍如上表「永不触发」。
+⇒ 破位切防御是**不依赖成交事件**、纸面里天然可工作的 L2 规则；其余四条在 **A1 + ADR-032 后均已可工作**（见上方 §9.2 当前列）。
 
 **🔧 纸面装载层修复（同源缺陷）**：`paper/marketData.ts` 的 `paperStrategySymbols('dualmomentum')`
 原只返回 7 只池，**不含防御标的** ⇒ 破位触发时会产出**指向无行情标的**的目标。

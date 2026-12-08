@@ -37,22 +37,22 @@ const BUILTINS: readonly BuiltinEntry[] = [
     // DualMomentum：池内轮动、多标的，与 wufu 同类；
     // id/version 必须与 `strategies/dualmomentum/index.ts` 的 `defineStrategy` 声明逐字一致。
     //
-    // 🔖 **版本 `das-3.2`**（2026-11-13）：ADR-022（跑赢档 7 项 opt-in 转缺省）+
-    //    ADR-024（基准破位切防御）**两次改了策略语义** ⇒ 按 D4「账户锁定 (id, version)、
-    //    不做隐式升级，否则同一条账本会被不同版本的策略解释」升版本。
-    //    旧的 `das-3.1` 账户将不再匹配（`STRATEGY_VERSION_NOT_FOUND`）——
+    // 🔖 **版本 `das-3.3`**（2026-11-13）：ADR-022（跑赢档 7 项 opt-in 转缺省）+
+    //    ADR-024（基准破位切防御）+ ADR-032（缺省补 3 类数据质量过滤）**三次改了策略语义** ⇒
+    //    按 D4「账户锁定 (id, version)、不做隐式升级，否则同一条账本会被不同版本的策略解释」升版本。
+    //    旧版本账户将不再匹配（`STRATEGY_VERSION_NOT_FOUND`）——
     //    本地/生产均无已存在的 dualmomentum 纸面账户，暂无迁移负担。
     //
-    // ⚠️ 纸面账户**已知不保真**：回放期用空组合且不产生成交（`onFill` 不调用），
-    // 止盈 / 再平衡 / 高水位止损 / 止损止盈冷却在本策略下永不触发。
-    // 纸面结果不得与回测结果互相校验。详见 `docs/audit/dualmomentum-l1-alignment.md` 的
-    // 「纸面账户已知不保真」一节（方案 D 显式接受）。
-    //
-    // ✅ **例外（ADR-024）**：「基准破位切防御」**在纸面里能真实工作** ——
-    //    它只依赖每日行情算出的基准动量与 `decide()` 内维护的状态位，
-    //    **不依赖成交事件累积** ⇒ 不受「回放期无成交 / 不调 onFill」限制。
+    // ✅ **纸面保真状态（2026-11-13，A1 + ADR-032 修复后）**：
+    //    - 止盈 / 再平衡 / 高水位止损：L2 退出逻辑本就生效（`index.ts` L2 段，看持仓+价格，不受 L1 路径影响）；
+    //    - 止损/止盈冷却：写入靠 `onFill`（ADR-025 A1 已把历史 `filled` 订单回放喂 `onFill`，冷却可累积），
+    //      读取在 L1（`advanceCooldown` → `cooling`）；ADR-032 缺省 `enforceDataQuality=true` 后，
+    //      档 3 重建路径也补判 `COOLDOWN` ⇒ 冷却**在跑赢档缺省下真正生效**。
+    //    - 例外（ADR-024）：「基准破位切防御」不依赖成交事件，本就真实工作。
+    //    ⚠️ 残留边界：旧订单无 `exit_reason` ⇒ 回放兜底为 `rebalance`（不触发冷却）；新建账户不受影响。
+    //    纸面结果仍以方案 D 为口径，不与回测结果互相校验（详见 `docs/audit/dualmomentum-l1-alignment.md`）。
     id: 'dualmomentum',
-    version: 'das-3.2',
+    version: 'das-3.3',
     create: () => createDualMomentumStrategy(),
   },
   {

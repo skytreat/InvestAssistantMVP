@@ -54,7 +54,7 @@ import {
 import { runPaperDecision, type PaperDecisionDeps } from '../../src/services/paper/decision.js';
 
 const STRATEGY_ID = 'dualmomentum';
-const STRATEGY_VERSION = 'das-3.2';
+const STRATEGY_VERSION = 'das-3.3';
 
 /** 90 个连续工作日（足够 60 根预热 + 决策日） */
 const DAYS: string[] = (() => {
@@ -274,6 +274,13 @@ describe('参数 schema 与锁定常量', () => {
     expect(undef.benchmarkGateMode).toBe('soft');
     expect(undef.scoreMode).toBe('scored');
   });
+
+  it('resolve：enforceDataQuality 缺省 true（ADR-032 采纳），显式 false 可回旧基线', () => {
+    expect(resolveDualMomentumParams({}).enforceDataQuality).toBe(true);
+    expect(resolveDualMomentumParams(undefined).enforceDataQuality).toBe(true);
+    expect(resolveDualMomentumParams({ enforceDataQuality: false }).enforceDataQuality).toBe(false);
+    expect(resolveDualMomentumParams({ enforceDataQuality: true }).enforceDataQuality).toBe(true);
+  });
 });
 
 describe('decide() 契约', () => {
@@ -299,6 +306,47 @@ describe('decide() 契约', () => {
     expect(res!.exitReasons ?? {}).toEqual({});
     // 选中清单通过 tag 暴露（回测排查用）
     expect(String(tags['dm.selected']).split(',')).toHaveLength(MAX_HOLDINGS);
+  });
+
+  it('enforceDataQuality（ADR-032）：缺省 true 时档 3 路径补判 SUSPENDED（无当日 bar 的标的不进候选）', () => {
+    const suspended = POOL_ORDER[0];
+    // 截掉最后一日 ⇒ 该标的在 asOf 当日无 bar（hasBar=false ⇒ SUSPENDED）
+    const truncated = barsOf(POOL_CLOSES.get(suspended)!).slice(0, -1);
+    const signalBars = new Map(SIGNAL_BARS);
+    signalBars.set(suspended, truncated);
+    const prices = new Map(POOL_ORDER.map((s) => [s, POOL_CLOSES.get(s)!.at(-1)!]));
+
+    const buildCtx = (enforceDataQuality: boolean) => {
+      const strategy = createDualMomentumStrategy();
+      const params = { ...strategy.defaultParams, ...DECIDE_PARAMS, enforceDataQuality };
+      strategy.init?.({ params });
+      const tags: Record<string, unknown> = {};
+      const ctx = makeContext({
+        asOf: lastDay,
+        execDate: '2026-10-05',
+        dayIndex: DAYS.length - 1,
+        params,
+        signalBars,
+        indexBars: INDEX_BARS,
+        universeView: universeViewOf(snapshot(lastDay)),
+        portfolio: new Portfolio(1_000_000),
+        pricesAtAsOf: prices,
+        suspension: { missingBar: true, zeroVolume: true },
+        tags,
+        logs: [],
+      });
+      return { strategy, ctx, tags };
+    };
+
+    // 缺省（true）：停牌标的不进候选
+    const on = buildCtx(true);
+    on.strategy.decide(on.ctx);
+    expect(String(on.tags['dm.selected']).split(',')).not.toContain(suspended);
+
+    // 显式 false（旧基线）：停牌标的仍可进候选（此即 ADR-032 修复的缺陷）
+    const off = buildCtx(false);
+    off.strategy.decide(off.ctx);
+    expect(String(off.tags['dm.selected']).split(',')).toContain(suspended);
   });
 
   it('L2 成本止损：亏损超过阈值时以 stop-loss 卖出且不再出现在 targets', () => {
