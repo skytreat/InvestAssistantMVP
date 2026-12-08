@@ -375,8 +375,12 @@ function createDualMomentumStrategy(): ReturnType<typeof defineStrategy> {
       // 🔴 **触发条件是四个 OR，且缺省全部为真**（ADR-022/024 后）：
       //    `wsmMaxResearch > wsmMax`（100 > 5）、`rsrsMaxResearch > rsrsMax`（100 > 2）、
       //    `benchmarkGateMode === 'soft'`、`scoreMode === 'scored'`。
-      //    `resolveDualMomentumParams`（`params.ts`）还会把显式传入的 `'hard'` / `'and'`
-      //    **回落**为 `'soft'` / `'scored'` ⇒ **本路径无条件生效、无法关闭**。
+      //    缺省即走本路径；显式传回 `wsmMaxResearch=wsmMax` + `rsrsMaxResearch=rsrsMax` +
+      //    `benchmarkGateMode='hard'` + `scoreMode='and'` 可复原 DAS 锁定（完整链）语义。
+      //    ⚠️ 注：2026-11-13 前 `resolve` 会吞掉显式 'hard'/'and'（回落 soft/scored），
+      //    导致「缺省走本路径」且「显式传参也无法关闭」—— 已修正（ADR-030 §6.2 第 4 项，
+      //    本次 PR 落地：`resolveDualMomentumParams` 白名单两个值，显式 hard/and 真正生效，
+      //    缺省仍回落 d = soft/scored ⇒ 基线不变）。
       //
       // 📌 规格冲突与处置路线见 **ADR-030**（2026-11-13 登记，待 owner 裁决 A/B/C）。
       //    ⚠️ 本注释为「事实陈述」，不代表该行为已被规格认可。

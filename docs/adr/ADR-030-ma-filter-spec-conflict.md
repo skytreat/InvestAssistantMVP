@@ -12,6 +12,20 @@
 
 ## 1. 背景
 
+### 1.0 术语对照（给不熟悉本线的 reviewer）
+
+| 术语 | 含义 |
+|---|---|
+| **L1** | Level 1，**第一层筛选**：决定「哪些标的进候选」。跑一条 9 步短路过滤链（`l1/decisions.ts:78-113`）：`POOL_ABSENT / SUSPENDED / COOLDOWN / AT_LIMIT / DAILY_CHANGE / BELOW_MA20 / MA_NOT_BULLISH / MOMENTUM_OUT_OF_RANGE / BELOW_BENCHMARK`。任何一步不过 ⇒ 该标的当天不进候选 |
+| **L2** | Level 2，**第二层决策**：对**已持仓**标的判「止盈 / 止损 / 掉出候选 / 超配减仓 / 破位切防御」。A1（ADR-025）验证的「四条永不触发规则」都在 L2 |
+| **research 档**（= 档 3） | 一组**可偏离 DAS 锁定语义**的实验参数（§12.5 档 3）。由 4 个「research 开关」控制，任意一个偏离 DAS 锁定值 ⇒ 策略走「档 3 重建路径」（`index.ts:374-394`），该路径**只判 3 个条件**，旁路 6 条硬条件 |
+| `wsmMaxResearch` / `rsrsMaxResearch` | 动量 / 次槽的**研究上界**（缺省 100，DAS 锁定为 5 / 2）。放大 ⇒ 放宽动量区间 |
+| **`benchmarkGateMode`（soft / hard）** | 第 9 步「动量 ≥ 基准」怎么判：**hard** = 动量 < 基准 ⇒ 一票否决（恒启用）；**soft** = 仅当基准动量 > 0 时才启用，基准 ≤ 0 时跳过 |
+| **`scoreMode`（scored / and）** | 第 8 步「次槽在区间」怎么判：**and** = 主槽 AND 次槽都要过（4 条独立 AND）；**scored** = 次槽降为打分项、不拦截，只按主槽动量排序取 top-k |
+| **基线（不变）** | 锚点数字 `final=2,189,713.16 / cagr=10.57% / mdd=18.97% / trades=4680`（ADR-024）。`--check-baseline` 校验它；「基线不变」= 改了某处后此数字仍逐位复现 |
+| **跑赢档** | ADR-022 确立的目标函数「跑赢 `sh510300`」下的缺省参数组合（soft / scored / 100 / 100 / minHoldDays=20 / cash 2% / vol 0.12）。基线 `final=2,189,713.16` 跑在此配置上 |
+| **「基准软化零效果」** | §13.7/§13.17 的结论：把 `benchmarkGateMode` 从 hard 改 soft 后结果逐位相同 ⇒ 「软化基准没效果」。**⚠️ 原归因「基准动量恒正」（§13.8）已被 §13.17.1 推翻（WSM < 0 占 52.1%）**；且原测量是**伪对照**（hard 被 resolve 吞成 soft，见 §2.6/§2.7）。修 `resolve` 后重测仍逐位相同 ⇒ 结论成立，**正确归因**是「基准动量为负时 hard 门槛几乎恒真」 |
+
 ### 1.1 发现路径
 
 ADR-025（A1 纸面保真）实施期间，为验证「冷却在纸面恢复」，需要确认 dualmomentum 的冷却过滤
