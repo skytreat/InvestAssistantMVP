@@ -40,6 +40,7 @@ import {
   DUALMOMENTUM_DEFAULTS,
   DUALMOMENTUM_PARAM_SCHEMA,
   dualMomentumLookback,
+  resolveDualMomentumParams,
 } from '../../src/services/backtest/strategies/dualmomentum/params.js';
 import { createDualMomentumStrategy } from '../../src/services/backtest/strategies/dualmomentum/index.js';
 import { createPaperAccount } from '../../src/services/paper/accountService.js';
@@ -250,6 +251,28 @@ describe('参数 schema 与锁定常量', () => {
     const s = createDualMomentumStrategy();
     expect(s.warmupDays).toBe(60);
     expect(s.warmupDays).toBe(dualMomentumLookback(s.defaultParams as never));
+  });
+
+  it('resolve：显式传 hard/and 真正生效（ADR-030 §6.2 第 4 项，2026-11-13 修正）', () => {
+    // 缺省（不传）⇒ 回落 d（soft/scored）—— 基线不变
+    const def = resolveDualMomentumParams({});
+    expect(def.benchmarkGateMode).toBe('soft');
+    expect(def.scoreMode).toBe('scored');
+
+    // 显式 hard ⇒ 真正 'hard'（修正前会被回落吞成 'soft'）
+    expect(resolveDualMomentumParams({ benchmarkGateMode: 'hard' }).benchmarkGateMode).toBe('hard');
+
+    // 显式 and ⇒ 真正 'and'（修正前会被回落吞成 'scored'）
+    expect(resolveDualMomentumParams({ scoreMode: 'and' }).scoreMode).toBe('and');
+
+    // 显式 soft/scored 仍生效（白名单命中）
+    expect(resolveDualMomentumParams({ benchmarkGateMode: 'soft' }).benchmarkGateMode).toBe('soft');
+    expect(resolveDualMomentumParams({ scoreMode: 'scored' }).scoreMode).toBe('scored');
+
+    // undefined raw（warmupDays 计算路径）⇒ 回落 d，不抛错
+    const undef = resolveDualMomentumParams(undefined);
+    expect(undef.benchmarkGateMode).toBe('soft');
+    expect(undef.scoreMode).toBe('scored');
   });
 });
 

@@ -1067,6 +1067,9 @@ async function main(): Promise<void> {
   const t0 = Date.now();
   const data = await loadPanel();
   const p = resolveDualMomentumParams({});
+  // 可选：`DM_DIAGNOSE_GROUP=<key>` 只跑指定 BACKTEST_GROUPS 组（其余组跳过），
+  // 用于重测单个实验组（如 ADR-030 修正 resolve 后重测 bt-breakout-hard）。
+  const groupFilter = process.env.DM_DIAGNOSE_GROUP ?? '';
   /** 基准过滤用真实指数序列（与策略 `ctx.indexSeries` 同源），不是 ETF 价格。 */
   const benchmarkPrices = toPriceBars(data.indexBars?.get(BENCHMARK_SYMBOL) ?? data.benchmarkBars);
   console.log(
@@ -1130,6 +1133,7 @@ async function main(): Promise<void> {
   // ── 诊断 1：参数化回测（只有 3 层可用参数表达） ──
   const btRows: BacktestRow[] = [];
   for (const g of BACKTEST_GROUPS) {
+    if (groupFilter !== '' && g.key !== groupFilter) continue;
     const result = runTrial(data, p, g.overrides);
     const row = summarizeBacktest(g.key, g.label, result);
     btRows.push(row);
