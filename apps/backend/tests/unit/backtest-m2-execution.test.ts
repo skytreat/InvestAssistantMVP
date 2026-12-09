@@ -429,6 +429,12 @@ describe('extractTradeRuleOverrides', () => {
     expect(extractTradeRuleOverrides({ slippageRate: 0.0005 })).toEqual({ slippageRate: 0.0005 });
   });
 
+  it('slippageRate 优先于 slippage；slippage 仅作兼容别名', () => {
+    expect(extractTradeRuleOverrides({ slippage: 0.001, slippageRate: 0.0002 })).toEqual({
+      slippageRate: 0.0002,
+    });
+  });
+
   it('缺少字段或非法值时不产生覆盖', () => {
     expect(extractTradeRuleOverrides(undefined)).toEqual({});
     expect(extractTradeRuleOverrides({ commissionRate: -1, lotSize: 0.5, slippage: 'x' })).toEqual({});

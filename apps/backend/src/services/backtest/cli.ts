@@ -782,6 +782,8 @@ async function runCommand(argv: readonly string[]): Promise<void> {
 
   const universe: UniverseResolver = (asOf) => provider.snapshotAt(asOf);
 
+  const hasFlag = (name: string) => argv.some((a) => a === name || a.startsWith(`${name}=`));
+
   const result = runBacktest(
     {
       calendar,
@@ -812,20 +814,28 @@ async function runCommand(argv: readonly string[]): Promise<void> {
       suspension: args.suspension,
       universeParams: { divisor: args.divisor, topN: args.topN },
       // D1（F4）：印花税（仅卖出）/ 过户费（双边）；缺省 0 ⇒ ETF 口径与旧结果一致
-      // dualmomentum：执行层费率取策略参数（DAS §2.2），避免「参数可调但成交不认」
+      // wufu-rotation / dualmomentum 统一走 `extractTradeRuleOverrides`；CLI 显式 flag 仍优先
       rules:
         dmParams !== null
-          ? {
-              commissionRate: dmParams.commissionRate,
-              minCommission: dmParams.minCommission,
-              slippageRate: dmParams.slippage,
-              lotSize: dmParams.lotSize,
-              stampDutyRate: dmParams.etfExemptTax ? 0 : 0.001,
-              transferFeeRate: 0,
-            }
+          ? (() => {
+              const base = {
+                commissionRate: dmParams.commissionRate,
+                minCommission: dmParams.minCommission,
+                slippageRate: dmParams.slippage,
+                lotSize: dmParams.lotSize,
+                stampDutyRate: dmParams.etfExemptTax ? 0 : 0.001,
+                transferFeeRate: 0,
+              };
+              const overrides = extractTradeRuleOverrides(args.params);
+              return {
+                ...base,
+                ...overrides,
+                ...(hasFlag('--stamp-duty-rate') ? { stampDutyRate: args.stampDutyRate } : {}),
+                ...(hasFlag('--transfer-fee-rate') ? { transferFeeRate: args.transferFeeRate } : {}),
+              };
+            })()
           : args.strategy === 'wufu-rotation'
             ? (() => {
-                const hasFlag = (name: string) => argv.some((a) => a === name || a.startsWith(`${name}=`));
                 const overrides = extractTradeRuleOverrides(args.params);
                 return {
                   ...DEFAULT_TRADE_RULES,

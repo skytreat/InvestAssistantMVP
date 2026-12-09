@@ -540,7 +540,8 @@ export const DUALMOMENTUM_PARAM_SCHEMA: ParamField[] = [
     min: 0,
     max: 0.05,
     step: 0.0005,
-    description: 'DAS §2.2 slippage（回测执行层；买卖各让价一次）',
+    description:
+      'DAS §2.2 slippage（回测执行层；买卖各让价一次）；`slippageRate` 作为兼容别名，优先于 `slippage`',
   },
   {
     key: 'lotSize',
@@ -874,7 +875,10 @@ export function resolveDualMomentumParams(
     stopLossCooldown: Math.max(0, int(src, 'stopLossCooldown', d.stopLossCooldown)),
     commissionRate: num(src, 'commissionRate', d.commissionRate),
     minCommission: num(src, 'minCommission', d.minCommission),
-    slippage: num(src, 'slippage', d.slippage),
+    slippage:
+      src.slippageRate !== undefined && src.slippageRate !== null
+        ? num(src, 'slippageRate', d.slippage)
+        : num(src, 'slippage', d.slippage),
     lotSize: Math.max(1, int(src, 'lotSize', d.lotSize)),
     etfExemptTax: bool(src, 'etfExemptTax', d.etfExemptTax),
     benchmark: typeof src.benchmark === 'string' && src.benchmark !== '' ? src.benchmark : d.benchmark,

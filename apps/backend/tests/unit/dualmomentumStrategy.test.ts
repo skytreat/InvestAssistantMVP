@@ -281,6 +281,12 @@ describe('参数 schema 与锁定常量', () => {
     expect(resolveDualMomentumParams({ enforceDataQuality: false }).enforceDataQuality).toBe(false);
     expect(resolveDualMomentumParams({ enforceDataQuality: true }).enforceDataQuality).toBe(true);
   });
+
+  it('resolve：slippageRate 作为统一字段，优先于旧 slippage', () => {
+    expect(resolveDualMomentumParams({ slippageRate: 0.0005 }).slippage).toBe(0.0005);
+    expect(resolveDualMomentumParams({ slippage: 0.001 }).slippage).toBe(0.001);
+    expect(resolveDualMomentumParams({ slippage: 0.001, slippageRate: 0.0002 }).slippage).toBe(0.0002);
+  });
 });
 
 describe('decide() 契约', () => {

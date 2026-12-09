@@ -79,7 +79,8 @@ export function extractTradeRuleOverrides(
   if (commissionRate !== undefined) out.commissionRate = commissionRate;
   const minCommission = num('minCommission');
   if (minCommission !== undefined) out.minCommission = minCommission;
-  const slippage = src.slippage !== undefined ? num('slippage') : num('slippageRate');
+  const slippage =
+    src.slippageRate !== undefined && src.slippageRate !== null ? num('slippageRate') : num('slippage');
   if (slippage !== undefined) out.slippageRate = slippage;
   const lotSize = num('lotSize');
   if (lotSize !== undefined) {
