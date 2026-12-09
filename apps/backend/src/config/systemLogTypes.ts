@@ -30,6 +30,7 @@ export const SYSTEM_LOG_TYPES = [
   'trade',
   'candidate_migrate',
   'paper_account',
+  'simulation',
   'alert',
 ] as const;
 

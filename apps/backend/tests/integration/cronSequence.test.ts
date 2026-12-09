@@ -1,7 +1,7 @@
 /**
  * cronSequence.test.ts — SDD §12.5 F8 用例（`cron_sequence_trigger`）
  *
- * ## 被测对象：5 段收盘后自动化
+ * ## 被测对象：17:00 timer + 6 段 Fastify cron 收盘后自动化
  *
  * AGENTS.md「行情时间链」+ `docs/deploy.md`「17:00-17:05 Cron 链路」+ SDD §12.5 F8：
  *
@@ -24,7 +24,7 @@
  *     断言**每个时刻只触发该触发的那一段**（17:04 起是纸面账户日更，不再是空档）；
  *   - **不自造 mock 时钟机制** —— 直接用 cron 表达式 + fake timers 驱动**线上同一套**代码路径。
  *
- * ⚠️ 5 段任务体都会打 DuckDB / 落文件 ⇒ 本文件把重依赖（含日志）`vi.mock` 成假实现，
+ * ⚠️ 各段任务体都会打 DuckDB / 落文件 ⇒ 本文件把重依赖（含日志）`vi.mock` 成假实现，
  *    **只记录调用顺序**，不改变被测的调度逻辑本身；
  *    ⇒ 本文件**完全不碰数据库、不碰行情库**，与其他 integration 测试文件零耦合。
  */
@@ -54,7 +54,7 @@ const { fired, datacheckImpl } = vi.hoisted(() => {
   };
 });
 
-// ── 重依赖 mock：4 段任务体 + 17:00 段的 Node 侧等价入口（自愈补跑）────────
+// ── 重依赖 mock：各段任务体 + 17:00 段的 Node 侧等价入口（自愈补跑）────────
 // ⚠️ 假实现只做两件事：**记录调用顺序** + 返回形状正确的空结果。
 //    调度逻辑（cron 表达式、注册顺序、触发时刻）**完全走线上同一套代码**。
 vi.mock('../../src/services/logger.js', () => ({
@@ -150,6 +150,13 @@ vi.mock('../../src/services/quoteRerun.js', () => ({
     message: 'mock 补跑',
   })),
 }));
+// 17:15 模拟回测 —— 子进程/回测库全部 mock，仅记录触发（本文件不碰数据库）
+vi.mock('../../src/services/simulation/runner.js', () => ({
+  runScheduledSimulationProfiles: vi.fn(async () => {
+    fired.push('simulation');
+    return { total: 0, skipped: 0, succeeded: 0, failed: 0 };
+  }),
+}));
 
 import { registerCronJobs, runDatacheckWithRerun } from '../../src/services/scheduler.js';
 import { runAllChecks } from '../../src/services/validator.js';
@@ -239,7 +246,7 @@ describe('cron_sequence_trigger — 运行层（仅真机，CI 跳过）', () =>
   });
 });
 
-describe('cron_sequence_trigger — 5 段的触发时刻与顺序（配置层）', () => {
+describe('cron_sequence_trigger — 6 段 Fastify cron 的触发时刻与顺序（配置层）', () => {
   it('cron_sequence_trigger: 17:00 行情更新段由 systemd timer 触发（Node 进程外的 tdx2db）', () => {
     const timerPath = path.join(REPO_ROOT, 'deploy', 'tdx2db-update.timer');
     const content = fs.readFileSync(timerPath, 'utf-8');
@@ -259,7 +266,7 @@ describe('cron_sequence_trigger — 5 段的触发时刻与顺序（配置层）
     expect(wrapper).toMatch(/TDX2DB_ATTEMPT_TIMEOUT_SEC/);
   });
 
-  it('cron_sequence_trigger: 5 段 Fastify cron 的注册顺序 = 17:01 校验 / 17:02 信号 / 17:03 除权 / 17:04 纸面日更 / 17:05 备份', () => {
+  it('cron_sequence_trigger: 6 段 Fastify cron 的注册顺序 = 17:01 校验 / 17:02 信号 / 17:03 除权 / 17:04 纸面日更 / 17:05 备份 / 17:15 模拟回测', () => {
     const registered = captureCronRegistrations();
     expect(registered.map((r) => r.id)).toEqual([
       'datacheck-c1-c12',
@@ -267,6 +274,7 @@ describe('cron_sequence_trigger — 5 段的触发时刻与顺序（配置层）
       'dividend-import',
       'paper-account-daily',
       'backup',
+      'simulation-daily',
     ]);
     expect(registered.map((r) => r.expr)).toEqual([
       '1 17 * * 1-5',
@@ -274,6 +282,7 @@ describe('cron_sequence_trigger — 5 段的触发时刻与顺序（配置层）
       '3 17 * * 1-5',
       '4 17 * * 1-5',
       '5 17 * * 1-5',
+      '15 17 * * 1-5',
     ]);
     // T108：所有 cron 必须显式使用北京时间，不能依赖服务器本地时区（Etc/UTC）
     expect(registered.map((r) => r.timezone)).toEqual([
@@ -282,22 +291,23 @@ describe('cron_sequence_trigger — 5 段的触发时刻与顺序（配置层）
       'Asia/Shanghai',
       'Asia/Shanghai',
       'Asia/Shanghai',
+      'Asia/Shanghai',
     ]);
   });
 
-  it('cron_sequence_trigger: 6 段时刻严格递增（17:00 < 17:01 < 17:02 < 17:03 < 17:04 < 17:05）', () => {
+  it('cron_sequence_trigger: 7 段时刻严格递增（17:00 < 17:01 < 17:02 < 17:03 < 17:04 < 17:05 < 17:15）', () => {
     const registered = captureCronRegistrations();
     const minutes = [timerMinuteOfDay(), ...registered.map((r) => cronMinuteOfDay(r.expr))];
-    // 折算成当天第几分钟：17:00=1020, 17:01=1021, 17:02=1022, 17:03=1023, 17:04=1024, 17:05=1025
-    expect(minutes).toEqual([1020, 1021, 1022, 1023, 1024, 1025]);
+    // 折算成当天第几分钟：17:00=1020, 17:01=1021, 17:02=1022, 17:03=1023, 17:04=1024, 17:05=1025, 17:15=1035
+    expect(minutes).toEqual([1020, 1021, 1022, 1023, 1024, 1025, 1035]);
     for (let i = 1; i < minutes.length; i++) {
       expect(minutes[i], `第 ${i} 段必须晚于第 ${i - 1} 段`).toBeGreaterThan(minutes[i - 1]);
     }
   });
 });
 
-describe('cron_sequence_trigger — 5 段按序实际触发（执行层，fake timers）', () => {
-  it('cron_sequence_trigger: 拨钟到 17:00→17:05，4 段各自在点触发且顺序正确（17:04 空档不触发）', async () => {
+describe('cron_sequence_trigger — 六段按序实际触发（执行层，fake timers）', () => {
+  it('cron_sequence_trigger: 拨钟到 17:00→17:15，各段在点触发且顺序正确', async () => {
     vi.useFakeTimers();
     try {
       // 2026-10-20 是**周二**（cron 表达式 `1-5` = 周一至周五 ⇒ 当天全部命中）
@@ -318,12 +328,13 @@ describe('cron_sequence_trigger — 5 段按序实际触发（执行层，fake t
         'dividend-import',
         'paper-account-daily',
         'backup',
+        'simulation-daily',
       ]);
 
-      // 17:00 —— 行情更新段（systemd timer，Node 进程外）⇒ Node 侧 5 段都还没到点
+      // 17:00 —— 行情更新段（systemd timer，Node 进程外）⇒ Node 侧六段都还没到点
       await vi.advanceTimersByTimeAsync(60_000);
       await vi.advanceTimersByTimeAsync(0);
-      expect(fired, '17:00 时 Node 侧的 5 段都未到点').toEqual([]);
+      expect(fired, '17:00 时 Node 侧的六段都未到点').toEqual([]);
 
       // 17:01 —— 数据校验
       await vi.advanceTimersByTimeAsync(60_000);
@@ -349,6 +360,20 @@ describe('cron_sequence_trigger — 5 段按序实际触发（执行层，fake t
       await vi.advanceTimersByTimeAsync(60_000);
       await vi.advanceTimersByTimeAsync(0);
       expect(fired).toEqual(['datacheck', 'signal', 'dividend', 'paper', 'backup']);
+
+      // 17:06 → 17:15 —— 中间空档不触发，17:15 模拟回测
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fired, '17:06-17:14 空档不应触发').toEqual([
+        'datacheck',
+        'signal',
+        'dividend',
+        'paper',
+        'backup',
+      ]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fired).toEqual(['datacheck', 'signal', 'dividend', 'paper', 'backup', 'simulation']);
 
       scheduler.stop();
     } finally {

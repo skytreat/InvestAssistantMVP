@@ -63,7 +63,7 @@ const NARROW_VIEWPORT_MAX_WIDTH = 768;
  *    （`apps/backend/src/config/configStore.ts` 的建表 DDL）。
  *    2026-10-21 实测：后端白名单已含 `candidate_migrate`（Wave 6 T74 新增），
  *    而旧 Admin 页的映射表**漏了它** → 该类型在页面上显示成裸英文。
- *    本表是**完整**的 10 项，卡 6 接线时应改用本表（导出）并删掉 Admin 页里的旧副本。
+ *    本表与 `SYSTEM_LOG_TYPES` 保持完整对齐（含后续新增的 paper_account / simulation / alert）。
  */
 export const LOG_TYPE_LABEL: Record<string, string> = {
   tdx2db_update: '行情更新',
@@ -76,6 +76,9 @@ export const LOG_TYPE_LABEL: Record<string, string> = {
   startup: '启动',
   trade: '交易',
   candidate_migrate: '候选迁移',
+  paper_account: '纸面账户',
+  simulation: '模拟回测',
+  alert: '告警',
 };
 
 /**

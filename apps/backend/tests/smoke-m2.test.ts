@@ -7,7 +7,7 @@
 //   ✅ C1-C3,C6-C12 全部能跑（DuckDB 不可用时 result=ERROR 但必须写 system_log）
 //   ✅ executeAllPlugins() 返回 signals + stats（builtin 插件 DuckDB 不可用时返回空数组 + SKIP/ERROR）
 //   ✅ importDividendEvents() 能执行（DuckDB 不可用时 events=0 或异常 → 写 system_log）
-//   ✅ scheduler 4 段 cron 已注册（getAllJobs() 能看到 4 个 CronJob）
+//   ✅ scheduler 6 段 cron 已注册（getAllJobs() 能看到 6 个 CronJob）
 //   ✅ system_log 至少有 datacheck + plugin_execute + dividend_import 三类日志
 //
 // 注意：
@@ -197,13 +197,13 @@ describe('M2 除权自动导入', () => {
 });
 
 // ========================================================================
-// M2 scheduler 5 段 cron 注册
+// M2 scheduler 6 段 cron 注册
 // ========================================================================
-describe('M2 scheduler 5 段 cron 注册', () => {
-  it('registerCronJobs 注册 5 个 CronJob', () => {
+describe('M2 scheduler 6 段 cron 注册', () => {
+  it('registerCronJobs 注册 6 个 CronJob', () => {
     registerCronJobs(app);
     const jobs = app.scheduler.getAllJobs();
-    expect(jobs).toHaveLength(5);
+    expect(jobs).toHaveLength(6);
 
     // 验证每个 job 都有唯一 ID（AsyncTask 的第一个参数就是 task id → job id）
     const ids = jobs.map((j: any) => j.id).sort();
@@ -213,6 +213,7 @@ describe('M2 scheduler 5 段 cron 注册', () => {
       'dividend-import',
       'paper-account-daily',
       'signal-generate',
+      'simulation-daily',
     ]);
   });
 });

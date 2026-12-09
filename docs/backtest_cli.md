@@ -61,6 +61,8 @@ npx tsx apps/backend/src/services/backtest/cli.ts run --start <YYYY-MM-DD> --end
 | `--transfer-fee-rate` | `0` | 过户费率（双边，0~0.1）；同上 |
 | `--no-missing-bar` | 缺省生效 | 缺省把「缺 bar」当停牌跳过；加此参关闭该处理 |
 | `--no-zero-volume` | 缺省生效 | 缺省把「零成交」当停牌跳过；加此参关闭该处理 |
+| `--run-id <id>` | 随机 UUID | 指定确定性 run_id（仅限 `[A-Za-z0-9._:-]`、1–128 字符）；生产模拟回测用 `sim-<profile>` 固定 id |
+| `--replace-existing` | 关 | 同 `--run-id` 已存在时先删除旧 run 再写入；不加则主键冲突报错。**仅与 `--run-id` 搭配使用** |
 | `--db <path>` / `--no-db` | 默认回测库 | 指定落库路径；`--no-db` 纯内存跑不落库 |
 
 ### 输出
@@ -100,6 +102,11 @@ npx tsx apps/backend/src/services/backtest/cli.ts run --strategy dualmomentum `
 # ⑤ 买入持有·基准对照（结果落默认库，拿到 run_id 可查 bt_metric）
 npx tsx apps/backend/src/services/backtest/cli.ts run --strategy buy-and-hold `
   --symbol sh510300 --start 2024-01-02 --end 2024-12-31 --cash 100000
+
+# ⑥ 确定性 run_id + 覆盖（模拟回测每日重跑用；同 id 旧结果会被替换）
+npx tsx apps/backend/src/services/backtest/cli.ts run --strategy wufu-rotation --universe dynamic `
+  --start 2023-01-03 --end 2025-12-31 --cash 100000 `
+  --run-id sim-wufu-rotation --replace-existing
 ```
 
 ## 5. 其余入口
