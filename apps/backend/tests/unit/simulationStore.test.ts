@@ -24,6 +24,8 @@ describe('simulation_profile 种子', () => {
     expect(profiles[1].runId).toBe('sim-dualmomentum');
     expect(profiles[0].universeMode).toBe('dynamic');
     expect(profiles[1].universeMode).toBe('fixed');
+    expect(profiles[0].initialCash).toBe(500_000);
+    expect(profiles[1].initialCash).toBe(500_000);
   });
 
   it('重复 seed 幂等：不覆盖用户改动', () => {

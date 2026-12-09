@@ -957,7 +957,7 @@ transfer         -> 忽略（转托管不改变总持仓）
         "strategyVersion": "5.2.0-m3",
         "label": "五福轮动",
         "startDate": "2023-01-03",
-        "initialCash": 100000,
+        "initialCash": 500000,
         "params": {},
         "universeMode": "dynamic",
         "benchmarkSymbol": "sh510300",
@@ -1499,8 +1499,8 @@ CREATE TABLE IF NOT EXISTS simulation_profile (
 
 | id | strategy_id | version | label | start_date | cash | universe | benchmark | run_id | order |
 |---|---|---|---|---|---|---|---|---|---|
-| wufu-rotation | wufu-rotation | 5.2.0-m3 | 五福轮动 | 2023-01-03 | 100000 | dynamic | sh510300 | sim-wufu-rotation | 1 |
-| dualmomentum | dualmomentum | das-3.3 | 双动量轮动 | 2023-01-03 | 100000 | fixed | sh000300 | sim-dualmomentum | 2 |
+| wufu-rotation | wufu-rotation | 5.2.0-m3 | 五福轮动 | 2023-01-03 | 500000 | dynamic | sh510300 | sim-wufu-rotation | 1 |
+| dualmomentum | dualmomentum | das-3.3 | 双动量轮动 | 2023-01-03 | 500000 | fixed | sh000300 | sim-dualmomentum | 2 |
 
 **约束**：
 
@@ -1508,6 +1508,10 @@ CREATE TABLE IF NOT EXISTS simulation_profile (
 - `status ∈ {idle, running, success, failed}`（运行时校验；SQLite 侧不另加 CHECK，避免后续扩展再重建表）。
 - 旧库升级：`CREATE TABLE IF NOT EXISTS` 即可（只新增表，不改既有表约束）；无需迁移框架。
 - 种子回填：`latest_run_id IS NULL` 时，按 `strategy_id` 取最近一次 `bt_run(status='success')` 回填 `latest_run_id/last_end_date/last_finished_at/strategy_version/status='success'`。
+- **初始资金基线（2026-12-09）**：内置模拟 profile 的 `initial_cash` 由 100000 调整为 500000；`INSERT OR IGNORE` 只影响新库/新增 profile，不覆盖已有部署里的 `simulation_profile`。
+- **费用与滑点**：`bt_trade.fee` 存佣金/过户/印花税等成交费用，`bt_trade.slippage_cost` 单独记录滑点成本。当前 ETF 场景默认免印花税、过户费 0。
+  - `wufu-rotation` 未传 `rules`，执行层回落 `DEFAULT_TRADE_RULES`：`commissionRate=0.0001`、`minCommission=5`、`slippageRate=0.0001`、`lotSize=100`。
+  - `dualmomentum` 使用 `resolveDualMomentumParams` 的缺省执行费率：`commissionRate=0.00006`、`minCommission=5`、`slippage=0.002`、`lotSize=100`、`etfExemptTax=true`；可通过 `simulation_profile.params_json` 覆盖 `commissionRate / minCommission / slippage / lotSize / etfExemptTax`。
 
 ---
 
