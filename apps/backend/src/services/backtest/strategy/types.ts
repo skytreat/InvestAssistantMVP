@@ -12,6 +12,7 @@
  */
 import type { ParamField } from '../../pluginEngine.js';
 import { deriveDefaultParams } from '../../pluginEngine.js';
+import type { TradeRules } from '../execution/simulator.js';
 import type { Bar } from '../types.js';
 
 /** 可以从序列里取的字段（与 `Bar` 对齐，去掉 date） */
@@ -157,6 +158,13 @@ export interface StrategyContext {
   /** 成交日（= T） */
   readonly execDate: string;
   readonly params: Readonly<Record<string, unknown>>;
+  /**
+   * 执行层费率/滑点/整手（成交模拟口径）。
+   *
+   * 统一入口：策略如需建模摩擦（如 dualmomentum 的卖出回款估算）从这里读，
+   * **不要**在策略 `params` 里再复制一份费率 —— 那样会与执行层产生第二个真值源。
+   */
+  readonly rules: TradeRules;
   readonly universe: UniverseView;
   /** 从第 0 个回测交易日起的序号（便于策略做周期性动作） */
   readonly dayIndex: number;

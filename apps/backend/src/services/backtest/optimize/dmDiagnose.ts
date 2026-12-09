@@ -50,6 +50,7 @@ import {
 import type { PriceBar, RejectReason } from '../strategies/dualmomentum/l1/types.js';
 import {
   dualMomentumLookback,
+  DUALMOMENTUM_DEFAULT_RULES,
   resolveDualMomentumParams,
   type DualMomentumParams,
 } from '../strategies/dualmomentum/params.js';
@@ -166,14 +167,7 @@ function runTrial(
     benchmarkSymbol: BENCHMARK_SYMBOL,
     suspension: { missingBar: true, zeroVolume: true },
     universeParams: { divisor: 20000, topN: 300 },
-    rules: {
-      commissionRate: resolved.commissionRate,
-      minCommission: resolved.minCommission,
-      slippageRate: resolved.slippage,
-      lotSize: resolved.lotSize,
-      stampDutyRate: resolved.etfExemptTax ? 0 : 0.001,
-      transferFeeRate: 0,
-    },
+    rules: DUALMOMENTUM_DEFAULT_RULES,
     cashInterestRate: resolved.cashInterestRate,
   });
 }

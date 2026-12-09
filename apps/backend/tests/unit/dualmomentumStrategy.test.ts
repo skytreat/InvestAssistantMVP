@@ -38,6 +38,7 @@ import {
 } from '../../src/services/backtest/strategies/dualmomentum/l1/params.js';
 import {
   DUALMOMENTUM_DEFAULTS,
+  DUALMOMENTUM_DEFAULT_RULES,
   DUALMOMENTUM_PARAM_SCHEMA,
   dualMomentumLookback,
   resolveDualMomentumParams,
@@ -141,6 +142,7 @@ function makeDecisionContext(
     execDate: '2026-10-05',
     dayIndex: DAYS.length - 1,
     params,
+    rules: DUALMOMENTUM_DEFAULT_RULES,
     signalBars: SIGNAL_BARS,
     indexBars: INDEX_BARS,
     universeView: universeViewOf(snapshot(lastDay)),
@@ -282,10 +284,20 @@ describe('参数 schema 与锁定常量', () => {
     expect(resolveDualMomentumParams({ enforceDataQuality: true }).enforceDataQuality).toBe(true);
   });
 
-  it('resolve：slippageRate 作为统一字段，优先于旧 slippage', () => {
-    expect(resolveDualMomentumParams({ slippageRate: 0.0005 }).slippage).toBe(0.0005);
-    expect(resolveDualMomentumParams({ slippage: 0.001 }).slippage).toBe(0.001);
-    expect(resolveDualMomentumParams({ slippage: 0.001, slippageRate: 0.0002 }).slippage).toBe(0.0002);
+  it('resolve：费率/滑点不再进策略 params（统一走执行层 ctx.rules）', () => {
+    const resolved = resolveDualMomentumParams({
+      commissionRate: 0.0002,
+      minCommission: 3,
+      slippageRate: 0.0005,
+      lotSize: 50,
+      etfExemptTax: false,
+    });
+    expect(resolved).not.toHaveProperty('commissionRate');
+    expect(resolved).not.toHaveProperty('minCommission');
+    expect(resolved).not.toHaveProperty('slippage');
+    expect(resolved).not.toHaveProperty('slippageRate');
+    expect(resolved).not.toHaveProperty('lotSize');
+    expect(resolved).not.toHaveProperty('etfExemptTax');
   });
 });
 
@@ -332,6 +344,7 @@ describe('decide() 契约', () => {
         execDate: '2026-10-05',
         dayIndex: DAYS.length - 1,
         params,
+        rules: DUALMOMENTUM_DEFAULT_RULES,
         signalBars,
         indexBars: INDEX_BARS,
         universeView: universeViewOf(snapshot(lastDay)),
@@ -374,6 +387,7 @@ describe('decide() 契约', () => {
       execDate: '2026-10-05',
       dayIndex: DAYS.length - 1,
       params,
+      rules: DUALMOMENTUM_DEFAULT_RULES,
       signalBars: SIGNAL_BARS,
       indexBars: INDEX_BARS,
       universeView: universeViewOf(snapshot(lastDay)),
@@ -457,6 +471,7 @@ describe('decide() 契约', () => {
         execDate: '2026-10-05',
         dayIndex: dayIdx,
         params,
+        rules: DUALMOMENTUM_DEFAULT_RULES,
         signalBars: signalBarsWithDrop,
         indexBars: INDEX_BARS,
         universeView: universeViewOf(snapshot(asOf)),
@@ -501,6 +516,7 @@ describe('decide() 契约', () => {
       execDate: '2026-10-05',
       dayIndex: DAYS.length - 1,
       params,
+      rules: DUALMOMENTUM_DEFAULT_RULES,
       signalBars: SIGNAL_BARS,
       indexBars: INDEX_BARS,
       universeView: universeViewOf(snapshot(lastDay)),
@@ -600,6 +616,7 @@ describe('decide() 契约', () => {
       execDate: '2026-10-05',
       dayIndex: DAYS.length - 1,
       params,
+      rules: DUALMOMENTUM_DEFAULT_RULES,
       signalBars: SIGNAL_BARS,
       indexBars: FALLING_INDEX_BARS,
       universeView: universeViewOf(snapshot(lastDay)),

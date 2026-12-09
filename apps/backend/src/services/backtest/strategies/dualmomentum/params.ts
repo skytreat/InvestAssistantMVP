@@ -9,6 +9,7 @@
  *   这是 L1 过滤链的既有结构（`evaluateL1Filters` 的 `ma20` 槽位），不单独暴露。
  */
 import type { ParamField } from '../../../pluginEngine.js';
+import { DEFAULT_TRADE_RULES, type TradeRules } from '../../execution/simulator.js';
 import {
   BENCHMARK_SYMBOL,
   DAILY_CHANGE_MAX,
@@ -35,6 +36,23 @@ export const DEFAULT_MIN_COMMISSION = 5.0;
 export const DEFAULT_SLIPPAGE = 0.001;
 export const DEFAULT_LOT_SIZE = 100;
 export const DEFAULT_ETF_EXEMPT_TAX = true;
+
+/**
+ * dualmomentum 的**执行层**费率缺省（唯一真值源）。
+ *
+ * ⚠️ 费率不进策略 `params`（见 `StrategyContext.rules` 约定）：
+ * 策略只从 `ctx.rules` 读摩擦；本常量是 CLI / sweep / 诊断在没给 `--params` 覆盖时的回落值。
+ * `etfExemptTax=true` ⇒ 印花税 0。
+ */
+export const DUALMOMENTUM_DEFAULT_RULES: TradeRules = {
+  ...DEFAULT_TRADE_RULES,
+  commissionRate: DEFAULT_COMMISSION_RATE,
+  minCommission: DEFAULT_MIN_COMMISSION,
+  slippageRate: DEFAULT_SLIPPAGE,
+  lotSize: DEFAULT_LOT_SIZE,
+  stampDutyRate: DEFAULT_ETF_EXEMPT_TAX ? 0 : 0.001,
+  transferFeeRate: 0,
+};
 
 /** 组合层（L2）默认值 —— ⚠️ 除 minHoldDays 外均保留 DAS 锁定值；
  * minHoldDays 现由 DUALMOMENTUM_DEFAULTS 直接赋 20（ADR-022 跑赢档），本常量仅作文档锚点保留。 */
@@ -76,11 +94,6 @@ export interface DualMomentumParams {
   stopLossDrawdown: number;
   stopLossHigh: number;
   stopLossCooldown: number;
-  commissionRate: number;
-  minCommission: number;
-  slippage: number;
-  lotSize: number;
-  etfExemptTax: boolean;
   benchmark: string;
   /** 闲置现金年化利率（÷250 日计提；ADR-022 后缺省 0.02 = 2%；DAS 锁定值为 0） */
   cashInterestRate: number;
@@ -194,11 +207,6 @@ export const DUALMOMENTUM_DEFAULTS: Readonly<DualMomentumParams> = {
   stopLossDrawdown: DEFAULT_STOP_LOSS_DRAWDOWN,
   stopLossHigh: DEFAULT_STOP_LOSS_HIGH,
   stopLossCooldown: DEFAULT_STOP_LOSS_COOLDOWN,
-  commissionRate: DEFAULT_COMMISSION_RATE,
-  minCommission: DEFAULT_MIN_COMMISSION,
-  slippage: DEFAULT_SLIPPAGE,
-  lotSize: DEFAULT_LOT_SIZE,
-  etfExemptTax: DEFAULT_ETF_EXEMPT_TAX,
   benchmark: BENCHMARK_SYMBOL,
   // ── §13.10 跑赢档 + §13.13 vol(0.12)（ADR-022：目标函数 = 跑赢 sh510300；2026-11-12 owner 签字）──
   // 代价：MDD 13.11% → 26.46%（翻倍）；收益：CAGR 2.25% → 11.65% / 超额 +5.63pp / Calmar 0.44
@@ -512,56 +520,6 @@ export const DUALMOMENTUM_PARAM_SCHEMA: ParamField[] = [
     description: 'DAS §2.2 stop_loss_cooldown',
   },
   {
-    key: 'commissionRate',
-    label: '佣金费率',
-    type: 'number',
-    default: DUALMOMENTUM_DEFAULTS.commissionRate,
-    min: 0,
-    max: 0.01,
-    step: 0.00001,
-    description: 'DAS §2.2 commission_rate（回测执行层；纸面账户以账户费用快照为准）',
-  },
-  {
-    key: 'minCommission',
-    label: '最低佣金',
-    type: 'number',
-    default: DUALMOMENTUM_DEFAULTS.minCommission,
-    min: 0,
-    max: 100,
-    step: 0.5,
-    unit: '元',
-    description: 'DAS §2.2 min_commission（回测执行层）',
-  },
-  {
-    key: 'slippage',
-    label: '滑点',
-    type: 'number',
-    default: DUALMOMENTUM_DEFAULTS.slippage,
-    min: 0,
-    max: 0.05,
-    step: 0.0005,
-    description:
-      'DAS §2.2 slippage（回测执行层；买卖各让价一次）；`slippageRate` 作为兼容别名，优先于 `slippage`',
-  },
-  {
-    key: 'lotSize',
-    label: '最小交易单位',
-    type: 'integer',
-    default: DUALMOMENTUM_DEFAULTS.lotSize,
-    min: 1,
-    max: 1000,
-    step: 1,
-    unit: '股',
-    description: 'DAS §2.2 lot_size（回测执行层）',
-  },
-  {
-    key: 'etfExemptTax',
-    label: 'ETF 免印花税',
-    type: 'boolean',
-    default: DUALMOMENTUM_DEFAULTS.etfExemptTax,
-    description: 'DAS §2.2 etf_exempt_tax（回测执行层：true 时卖出不缴印花税）',
-  },
-  {
     key: 'benchmark',
     label: '基准指数',
     type: 'select',
@@ -873,14 +831,6 @@ export function resolveDualMomentumParams(
     stopLossDrawdown: num(src, 'stopLossDrawdown', d.stopLossDrawdown),
     stopLossHigh: num(src, 'stopLossHigh', d.stopLossHigh),
     stopLossCooldown: Math.max(0, int(src, 'stopLossCooldown', d.stopLossCooldown)),
-    commissionRate: num(src, 'commissionRate', d.commissionRate),
-    minCommission: num(src, 'minCommission', d.minCommission),
-    slippage:
-      src.slippageRate !== undefined && src.slippageRate !== null
-        ? num(src, 'slippageRate', d.slippage)
-        : num(src, 'slippage', d.slippage),
-    lotSize: Math.max(1, int(src, 'lotSize', d.lotSize)),
-    etfExemptTax: bool(src, 'etfExemptTax', d.etfExemptTax),
     benchmark: typeof src.benchmark === 'string' && src.benchmark !== '' ? src.benchmark : d.benchmark,
     // 档 1：ADR-022 后缺省 0.02 = 2%（DAS 锁定值为 0 = 引擎不计息）
     cashInterestRate: Math.max(0, num(src, 'cashInterestRate', d.cashInterestRate)),

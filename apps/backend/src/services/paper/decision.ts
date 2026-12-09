@@ -17,6 +17,7 @@
 import type Database from 'better-sqlite3';
 import { Portfolio, type PortfolioRestorePosition } from '../backtest/account/portfolio.js';
 import { BacktestInvariantError, makeContext, universeViewOf } from '../backtest/engine.js';
+import { DEFAULT_TRADE_RULES } from '../backtest/execution/simulator.js';
 import { loadHolidayList, nextTradingDay } from '../backtest/calendar.js';
 import { findBarByDate } from '../backtest/marketPanel.js';
 import type { Bar } from '../backtest/types.js';
@@ -29,6 +30,7 @@ import { todayLocalDate } from './accountService.js';
 import { buildPaperMarketData, type BuildPaperMarketDataInput, type PaperMarketData } from './marketData.js';
 import { loadComboSignalSymbols } from './comboSignalSource.js';
 import { COMBO_SIGNAL_STRATEGY_ID } from '../backtest/strategies/comboSignal.js';
+import { feeSnapshotToTradeRules, type FeeSnapshot } from './fees.js';
 
 /** `paper_account` 决策需要的列（只取本模块用到的） */
 interface DecisionAccountRow {
@@ -43,6 +45,7 @@ interface DecisionAccountRow {
   start_date: string | null;
   ledger_start_date: string | null;
   benchmark_asset_code: string;
+  fee_snapshot_json: string | null;
 }
 
 export interface PaperDecisionDeps {
@@ -100,7 +103,7 @@ function loadAccount(db: Database.Database, accountId: number): DecisionAccountR
   const row = db
     .prepare(
       `SELECT id, user_id, strategy_id, strategy_version, params_json, phase, status, cash,
-              start_date, ledger_start_date, benchmark_asset_code
+              start_date, ledger_start_date, benchmark_asset_code, fee_snapshot_json
          FROM paper_account WHERE id = ? AND is_deleted = 0`,
     )
     .get(accountId) as DecisionAccountRow | undefined;
@@ -307,6 +310,11 @@ export async function runPaperDecision(
 
   const decisionDate = calendarDate;
   const params = JSON.parse(account.params_json) as Record<string, unknown>;
+  // 摩擦统一从执行层规则取（策略 `decide()` 经 `ctx.rules` 读）；
+  // 账户费用快照缺失（旧账户）时回落内置 `DEFAULT_TRADE_RULES`。
+  const rules = account.fee_snapshot_json
+    ? feeSnapshotToTradeRules(JSON.parse(account.fee_snapshot_json) as FeeSnapshot)
+    : DEFAULT_TRADE_RULES;
   // 落账期「切换即冷启动」：回放起点 = `ledger_start_date`，影子期的历史决策不参与重建。
   // 切换当日 `ledger_start_date = nextTradingDay(T)` 会晚于决策日 T，故取两者较小值，
   // 否则回放区间为空（§8.2 冷启动口径：水位重置，历史影子订单不补记）。
@@ -423,6 +431,7 @@ export async function runPaperDecision(
       execDate,
       dayIndex: i,
       params,
+      rules,
       signalBars: data.signalBars,
       indexBars: data.indexBars,
       universeView: universeViewOf(snapshot),

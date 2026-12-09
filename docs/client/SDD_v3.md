@@ -1511,7 +1511,7 @@ CREATE TABLE IF NOT EXISTS simulation_profile (
 - **初始资金基线（2026-12-09）**：内置模拟 profile 的 `initial_cash` 由 100000 调整为 500000；`INSERT OR IGNORE` 只影响新库/新增 profile，不覆盖已有部署里的 `simulation_profile`。
 - **费用与滑点**：`bt_trade.fee` 存佣金/过户/印花税等成交费用，`bt_trade.slippage_cost` 单独记录滑点成本。当前 ETF 场景默认免印花税、过户费 0。
   - `wufu-rotation` 使用 `WUFU_ROTATION_DEFAULT_TRADE_RULES` 缺省（`commissionRate=0.00006`、`minCommission=5`、`slippageRate=0.0015`、`lotSize=100`），并允许通过 `simulation_profile.params_json` 覆盖 `commissionRate / minCommission / slippageRate（兼容 slippage）/ lotSize / stampDutyRate / transferFeeRate / etfExemptTax`。
-  - `dualmomentum` 使用 `resolveDualMomentumParams` 的缺省执行费率（`commissionRate=0.00006`、`minCommission=5`、`slippage=0.001`、`lotSize=100`、`etfExemptTax=true`），并通过同一套 `extractTradeRuleOverrides` 接受 `commissionRate / minCommission / slippageRate（兼容 slippage）/ lotSize / stampDutyRate / transferFeeRate / etfExemptTax` 覆盖；`slippageRate` 优先于 `slippage`。
+  - `dualmomentum` 使用执行层常量 `DUALMOMENTUM_DEFAULT_RULES` 缺省（`commissionRate=0.00006`、`minCommission=5`、`slippageRate=0.001`、`lotSize=100`、`stampDutyRate=0`、`transferFeeRate=0`），并通过同一套 `extractTradeRuleOverrides` 接受 `commissionRate / minCommission / slippageRate（兼容 slippage）/ lotSize / stampDutyRate / transferFeeRate / etfExemptTax` 覆盖；`slippageRate` 优先于 `slippage`。费率字段不进策略 `DualMomentumParams`，策略内部经 `ctx.rules` 读取。
   - 当前内置 simulation profile 的 `params_json` 已显式写入：`commissionRate=0.00006`、`minCommission=0.2`；`wufu-rotation` 的 `slippageRate=0.0015`，`dualmomentum` 的 `slippageRate=0.001`。
 
 ---

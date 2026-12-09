@@ -40,7 +40,11 @@ import { extractTradeRuleOverrides } from './execution/simulator.js';
 import { momentumRawWindow } from './strategies/wufuRotation/filters.js';
 import { createDualMomentumStrategy } from './strategies/dualmomentum/index.js';
 import { BENCHMARK_SYMBOL, POOL_ORDER } from './strategies/dualmomentum/l1/params.js';
-import { dualMomentumLookback, resolveDualMomentumParams } from './strategies/dualmomentum/params.js';
+import {
+  DUALMOMENTUM_DEFAULT_RULES,
+  dualMomentumLookback,
+  resolveDualMomentumParams,
+} from './strategies/dualmomentum/params.js';
 import { computeAttribution, toAttributionRows } from './attribution/index.js';
 import { BacktestStore, resolveBacktestDbPath } from './store/backtestDb.js';
 import { loadCorporateActions } from './corporateActions.js';
@@ -818,21 +822,13 @@ async function runCommand(argv: readonly string[]): Promise<void> {
       suspension: args.suspension,
       universeParams: { divisor: args.divisor, topN: args.topN },
       // D1（F4）：印花税（仅卖出）/ 过户费（双边）；缺省 0 ⇒ ETF 口径与旧结果一致
-      // wufu-rotation / dualmomentum 统一走 `extractTradeRuleOverrides`；CLI 显式 flag 仍优先
+      // wufu-rotation / dualmomentum 统一：执行层默认规则 + `extractTradeRuleOverrides` 覆盖；CLI 显式 flag 仍优先
       rules:
         dmParams !== null
           ? (() => {
-              const base = {
-                commissionRate: dmParams.commissionRate,
-                minCommission: dmParams.minCommission,
-                slippageRate: dmParams.slippage,
-                lotSize: dmParams.lotSize,
-                stampDutyRate: dmParams.etfExemptTax ? 0 : 0.001,
-                transferFeeRate: 0,
-              };
               const overrides = extractTradeRuleOverrides(args.params);
               return {
-                ...base,
+                ...DUALMOMENTUM_DEFAULT_RULES,
                 ...overrides,
                 ...(hasFlag('--stamp-duty-rate') ? { stampDutyRate: args.stampDutyRate } : {}),
                 ...(hasFlag('--transfer-fee-rate') ? { transferFeeRate: args.transferFeeRate } : {}),
