@@ -9,6 +9,7 @@ import {
   DEFAULT_TRADE_RULES,
   commissionOf,
   executeTargets,
+  extractTradeRuleOverrides,
   type ExecutionRequest,
   type ExecutionBar,
   type PositionState,
@@ -401,5 +402,43 @@ describe('M2 成交模拟器 · ④ hold（保留仓不动）与 remaining-cash-
     expect(r.fills).toHaveLength(0);
     expect(r.skipped).toHaveLength(0);
     expect(r.cashDelta).toBe(0);
+  });
+});
+
+describe('extractTradeRuleOverrides', () => {
+  it('提取 wufu-rotation 可用的费用/滑点覆盖', () => {
+    const out = extractTradeRuleOverrides({
+      commissionRate: 0.0002,
+      minCommission: 1,
+      slippage: 0.001,
+      lotSize: 50,
+      stampDutyRate: 0.001,
+      transferFeeRate: 0.00002,
+    });
+    expect(out).toEqual({
+      commissionRate: 0.0002,
+      minCommission: 1,
+      slippageRate: 0.001,
+      lotSize: 50,
+      stampDutyRate: 0.001,
+      transferFeeRate: 0.00002,
+    });
+  });
+
+  it('slippageRate 键名也可用', () => {
+    expect(extractTradeRuleOverrides({ slippageRate: 0.0005 })).toEqual({ slippageRate: 0.0005 });
+  });
+
+  it('缺少字段或非法值时不产生覆盖', () => {
+    expect(extractTradeRuleOverrides(undefined)).toEqual({});
+    expect(extractTradeRuleOverrides({ commissionRate: -1, lotSize: 0.5, slippage: 'x' })).toEqual({});
+  });
+
+  it('etfExemptTax 在未显式给 stampDutyRate 时决定 0 / 0.001', () => {
+    expect(extractTradeRuleOverrides({ etfExemptTax: true })).toEqual({ stampDutyRate: 0 });
+    expect(extractTradeRuleOverrides({ etfExemptTax: false })).toEqual({ stampDutyRate: 0.001 });
+    expect(extractTradeRuleOverrides({ etfExemptTax: false, stampDutyRate: 0 })).toEqual({
+      stampDutyRate: 0,
+    });
   });
 });

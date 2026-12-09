@@ -32,6 +32,7 @@ import { loadUniversePanel, loadIndexBars } from './universe/dynamicPanel.js';
 import { runBacktest } from './engine.js';
 import { buyAndHoldStrategy } from './strategies/buyAndHold.js';
 import { createWufuRotationStrategy, resolveWufuRotationParams } from './strategies/wufuRotation/index.js';
+import { DEFAULT_TRADE_RULES, extractTradeRuleOverrides } from './execution/simulator.js';
 import { momentumRawWindow } from './strategies/wufuRotation/filters.js';
 import { createDualMomentumStrategy } from './strategies/dualmomentum/index.js';
 import { BENCHMARK_SYMBOL, POOL_ORDER } from './strategies/dualmomentum/l1/params.js';
@@ -822,10 +823,21 @@ async function runCommand(argv: readonly string[]): Promise<void> {
               stampDutyRate: dmParams.etfExemptTax ? 0 : 0.001,
               transferFeeRate: 0,
             }
-          : {
-              stampDutyRate: args.stampDutyRate,
-              transferFeeRate: args.transferFeeRate,
-            },
+          : args.strategy === 'wufu-rotation'
+            ? (() => {
+                const hasFlag = (name: string) => argv.some((a) => a === name || a.startsWith(`${name}=`));
+                const overrides = extractTradeRuleOverrides(args.params);
+                return {
+                  ...DEFAULT_TRADE_RULES,
+                  ...overrides,
+                  ...(hasFlag('--stamp-duty-rate') ? { stampDutyRate: args.stampDutyRate } : {}),
+                  ...(hasFlag('--transfer-fee-rate') ? { transferFeeRate: args.transferFeeRate } : {}),
+                };
+              })()
+            : {
+                stampDutyRate: args.stampDutyRate,
+                transferFeeRate: args.transferFeeRate,
+              },
     },
   );
 

@@ -56,8 +56,8 @@ npx tsx apps/backend/src/services/backtest/cli.ts run --start <YYYY-MM-DD> --end
 | `--benchmark` | `sh510300` | 基准；**dualmomentum 未显式传时自动用 `sh000300`**（市场过滤与超额基准，DAS §2.1） |
 | `--divisor` | `20000` | 时点池流动性除数 |
 | `--top-n` | `300` | 时点池规模 |
-| `--params` | `{}` | 策略参数 JSON 覆盖（wufu / dualmomentum；字段以策略 `paramSchema` 为准）。⚠️ dualmomentum 的 `benchmarkGateMode`/`scoreMode` 传 `hard`/`and` 会被静默回落 `soft`/`scored`（ADR-030，待裁决） |
-| `--stamp-duty-rate` | `0` | 印花税率（仅卖出，0~0.1）；**dualmomentum 忽略此参**（费率取策略参数） |
+| `--params` | `{}` | 策略参数 JSON 覆盖（wufu / dualmomentum；字段以策略 `paramSchema` 为准）。⚠️ dualmomentum 的 `benchmarkGateMode`/`scoreMode` 传 `hard`/`and` 会被静默回落 `soft`/`scored`（ADR-030，待裁决）。`wufu-rotation` 额外接受执行层费用字段 `commissionRate / minCommission / slippageRate（或 slippage）/ lotSize / stampDutyRate / transferFeeRate / etfExemptTax`，这些字段不进入策略 `paramSchema`，只用于覆盖 `TradeRules`。 |
+| `--stamp-duty-rate` | `0` | 印花税率（仅卖出，0~0.1）；**dualmomentum 忽略此参**（费率取策略参数）；`wufu-rotation` 若 `--params` 里已显式给 `stampDutyRate` 则参数优先，只有未显式给时才用 CLI 值 |
 | `--transfer-fee-rate` | `0` | 过户费率（双边，0~0.1）；同上 |
 | `--no-missing-bar` | 缺省生效 | 缺省把「缺 bar」当停牌跳过；加此参关闭该处理 |
 | `--no-zero-volume` | 缺省生效 | 缺省把「零成交」当停牌跳过；加此参关闭该处理 |
@@ -105,7 +105,8 @@ npx tsx apps/backend/src/services/backtest/cli.ts run --strategy buy-and-hold `
 
 # ⑥ 确定性 run_id + 覆盖（模拟回测每日重跑用；同 id 旧结果会被替换）
 npx tsx apps/backend/src/services/backtest/cli.ts run --strategy wufu-rotation --universe dynamic `
-  --start 2023-01-03 --end 2025-12-31 --cash 100000 `
+  --start 2023-01-03 --end 2025-12-31 --cash 500000 `
+  --params '{"commissionRate":0.0001,"minCommission":5,"slippage":0.0002}' `
   --run-id sim-wufu-rotation --replace-existing
 ```
 
