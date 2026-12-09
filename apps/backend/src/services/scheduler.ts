@@ -27,6 +27,7 @@ import { syncSymbolDict } from './symbolDict.js';
 import { sendWecomAlert } from './alert.js';
 import { PaperStore } from './paper/store.js';
 import { runPaperDailyStage } from './paper/settle.js';
+import { runScheduledSimulationProfiles } from './simulation/runner.js';
 
 /**
  * 全部收盘后 cron 的时区（T108）。
@@ -348,6 +349,7 @@ export async function refreshSymbolDictSnapshot(
  *   17:03 → '3 17 * * 1-5'
  *   17:04 → '4 17 * * 1-5'  （纸面账户日更：结算 T → 决策 T+1）
  *   17:05 → '5 17 * * 1-5'
+ *   17:15 → '15 17 * * 1-5' （模拟回测：备份后串行执行）
  *
  * 注意：法定节假日不排除（MVP 简化），C1 交易日历校验会在非交易日自动返回 WARN+SKIP
  */
@@ -362,15 +364,15 @@ export function registerCronJobs(app: FastifyInstance): void {
   }
 
   /**
-   * 四段任务串行队列。
+   * 六段任务串行队列。
    *
-   * cron 仍按 17:01/17:02/17:03/17:05 触发，但任务体要排队：
+   * cron 仍按 17:01/17:02/17:03/17:04/17:05/17:15 触发，但任务体要排队：
    *   - 第一段（校验）内部等待 tdx2db 写窗口结束；
-   *   - 后三段 await 前一段的 Promise，避免「校验还在等 tdx2db，17:02 信号先跑」；
-   *   - 后三段执行前再检查一次哨兵（防进程在 17:01 后重启 / 管理员手动补跑）。
+   *   - 后续各段 await 前一段的 Promise，避免「校验还在等 tdx2db，17:02 信号先跑」；
+   *   - 后续各段执行前再检查一次哨兵（防进程在 17:01 后重启 / 管理员手动补跑）。
    *
    * `pipelineBlocked` 表示当天写窗口未在等待上限内结束；一旦置位，当天剩余段全部跳过，
-   * 避免四段各等 85 分钟。次日的校验段开始时重置。
+   * 避免六段各等 85 分钟。次日的校验段开始时重置。
    */
   let pipelineTail: Promise<void> = Promise.resolve();
   let pipelineBlocked = false;
@@ -682,10 +684,48 @@ export function registerCronJobs(app: FastifyInstance): void {
     ),
   );
 
+  // === 17:15 定时模拟回测（备份之后；子进程执行，避免阻塞 Fastify）===
+  app.scheduler.addCronJob(
+    new CronJob(
+      { cronExpression: '15 17 * * 1-5', timezone: CRON_TIMEZONE },
+      new AsyncTask('simulation-daily', async () => {
+        await enqueueStage(
+          '模拟回测',
+          'simulation',
+          async () => {
+            writeSystemLog({
+              logType: 'simulation',
+              level: 'INFO',
+              message: '定时模拟回测开始',
+            });
+            try {
+              const result = await runScheduledSimulationProfiles();
+              writeSystemLog({
+                logType: 'simulation',
+                level: result.failed > 0 ? 'WARN' : 'SUCCESS',
+                message: `定时模拟回测完成：成功 ${result.succeeded} / 跳过 ${result.skipped} / 失败 ${result.failed}（共 ${result.total}）`,
+                detail: JSON.stringify(result),
+              });
+            } catch (err: any) {
+              writeSystemLog({
+                logType: 'simulation',
+                level: 'ERROR',
+                message: '定时模拟回测异常',
+                detail: String(err),
+              });
+            }
+          },
+          true,
+        );
+      }),
+      { id: 'simulation-daily', preventOverrun: true },
+    ),
+  );
+
   writeSystemLog({
     logType: 'startup',
     level: 'INFO',
     message:
-      '5 段 cron 已注册: 17:01 校验+字典刷新 / 17:02 信号 / 17:03 除权 / 17:04 纸面日更 / 17:05 备份（等待 tdx2db 写窗口结束后串行执行）',
+      '6 段 cron 已注册: 17:01 校验+字典刷新 / 17:02 信号 / 17:03 除权 / 17:04 纸面日更 / 17:05 备份 / 17:15 模拟回测（等待 tdx2db 写窗口结束后串行执行）',
   });
 }

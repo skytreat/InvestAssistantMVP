@@ -294,10 +294,10 @@ describe('M3 Admin 手动触发 + Signal 查询', () => {
 
 // === Scheduler + Backup ===
 describe.sequential('M3 Scheduler + Backup', () => {
-  it('registerCronJobs → 5 段 cron 注册', async () => {
+  it('registerCronJobs → 6 段 cron 注册', async () => {
     registerCronJobs(app);
     const jobs = app.scheduler.getAllJobs();
-    expect(jobs.length).toBe(5);
+    expect(jobs.length).toBe(6);
     const ids = jobs.map((j) => j.id).sort();
     expect(ids).toEqual([
       'backup',
@@ -305,6 +305,7 @@ describe.sequential('M3 Scheduler + Backup', () => {
       'dividend-import',
       'paper-account-daily',
       'signal-generate',
+      'simulation-daily',
     ]);
   });
 

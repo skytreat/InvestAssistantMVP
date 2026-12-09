@@ -13,6 +13,7 @@ import PortfolioReturn from './pages/PortfolioReturn';
 import StrategyEffectiveness from './pages/StrategyEffectiveness';
 import RiskCheck from './pages/RiskCheck';
 import PaperAccount from './pages/PaperAccount';
+import Simulation from './pages/Simulation';
 import { useUserStore } from './store/user';
 import { NAV_ITEMS, Navbar, useIsDesktop } from './pages/_shared';
 import ComplianceFooter from './components/ComplianceFooter';
@@ -240,6 +241,8 @@ export default function App() {
           <Route path="/portfolio/return" element={<PortfolioReturn />} />
           {/* PA-13/PA-14：纸面账户（只读账本 + 必须的手动切换阶段） */}
           <Route path="/paper" element={<PaperAccount />} />
+          {/* 固定起点多策略模拟回测（独立于纸面账户） */}
+          <Route path="/simulation" element={<Simulation />} />
           {/* V3.8 T150：策略有效性 / 组合体检（PRD_v3 §4.3/§5.3）
              策略配置（T148）已于 2026-11-12 并入 /settings（?tab=plugins|combos） */}
           <Route path="/strategy/effectiveness" element={<StrategyEffectiveness />} />

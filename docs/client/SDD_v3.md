@@ -33,6 +33,7 @@
 | `SDD.md` §6 数据模型 | `user_trade_record` 单一来源 | 新增事实层三表（§11.1），业务层加券商维度（§11.2，DDL 待定稿） | Requirements §2.4.3 |
 | `SDD.md` §9/§10/§11 测试映射 | 无 V3 用例 | 新增 §12 映射 | Requirements §9 |
 | `packages/core` 公开类型 | `CoreTrade.direction: 'buy' \| 'sell'` | 扩展支持送股 / 分红（§8） | Requirements §3.6 |
+| `SDD.md` §4 / §6 / §5.1 | 无模拟回测 API / 表 / 17:15 阶段 | 新增 §9.10 三端点、§11.3 `simulation_profile`、17:15 串行调度与子进程执行 | Requirements §5.4 |
 
 ### 0.2 前置依赖
 
@@ -76,6 +77,7 @@
 | S5 策略有效性评估 | §9.6 |
 | S6 复盘字段对齐 + 交易对视图 | §9.7 |
 | S8 组合风控 | §9.8 |
+| S9 模拟回测 | §9.10 §11.3 |
 
 **不覆盖**：S7 分钟线监控（Requirements §7 已判定不纳入 V3）。
 
@@ -927,6 +929,103 @@ transfer         -> 忽略（转托管不改变总持仓）
 
 ---
 
+### 9.10 模拟回测（S9，2026-12-09 增补）
+
+> 业务不变量见 Requirements V3 §5.4；交互见 PRD_v3 §4.4；决策与代价见 ADR-033。
+> 本能力**不替代** S5 信号复盘，也不读写纸面账户/业务账本。
+
+#### 9.10.1 端点
+
+| 路径 | 方法 | 权限 | 说明 |
+|---|---|---|---|
+| `/api/simulations` | GET | 已登录 | 列表：全部 profile + 最新 run 摘要 + 指标（不返回逐日净值） |
+| `/api/simulations/:id` | GET | 已登录 | 详情：profile + run + 指标 + equity/trades/roundTrips/skipped/attribution |
+| `/api/simulations/:id/run` | POST | **仅 admin** | 手动触发；body `{ force?: boolean }`；异步返回 202 或 200 skipped |
+
+#### 9.10.2 响应形态
+
+`GET /api/simulations`：
+
+```jsonc
+{
+  "latestQuoteDate": "2026-12-08",
+  "items": [
+    {
+      "profile": {
+        "id": "wufu-rotation",
+        "strategyId": "wufu-rotation",
+        "strategyVersion": "5.2.0-m3",
+        "label": "五福轮动",
+        "startDate": "2023-01-03",
+        "initialCash": 100000,
+        "params": {},
+        "universeMode": "dynamic",
+        "benchmarkSymbol": "sh510300",
+        "riskFreeRate": 0,
+        "runId": "sim-wufu-rotation",
+        "displayOrder": 1,
+        "enabled": true,
+        "latestRunId": "sim-wufu-rotation",
+        "status": "success",              // idle | running | success | failed
+        "lastStartedAt": "2026-12-08T09:15:00.000Z",
+        "lastFinishedAt": "2026-12-08T09:16:05.000Z",
+        "lastError": null,
+        "lastEndDate": "2026-12-08",
+        "createdAt": "...",
+        "updatedAt": "..."
+      },
+      "run": { "runId": "sim-wufu-rotation", "startDate": "2023-01-03", "endDate": "2026-12-08", "...": "BacktestRunRecord" },
+      "metrics": { "cumulativeReturn": 2.1954, "cagr": 0.4743, "monthlyReturns": [] }
+    }
+  ]
+}
+```
+
+`GET /api/simulations/:id`：在列表 item 基础上增加 `equity[]` / `trades[]` / `roundTrips[]` / `skipped[]` / `attribution[]`；字段与 `BacktestRunBundle` 一致，**不由前端合成**。无 `latestRunId` 时 `run=null`，五个序列为 `[]`。
+
+`POST /api/simulations/:id/run`：
+
+```jsonc
+// 202 已接受（后台运行）
+{ "accepted": true, "skipped": false, "profileId": "wufu-rotation", "runId": "sim-wufu-rotation", "endDate": "2026-12-08" }
+// 200 已最新（未启动子进程）
+{ "accepted": false, "skipped": true, "profileId": "wufu-rotation", "runId": "sim-wufu-rotation", "endDate": "2026-12-08", "reason": "已是最新交易日" }
+```
+
+#### 9.10.3 触发、跳过与错误码
+
+- `endDate = min(resolveLatestQuoteDate(), 今天)`；无行情日期时返回 503。
+- `force !== true` 且 profile 已有 `latestRunId` 且 `lastEndDate === endDate` ⇒ 直接 skipped，**不 spawn**。
+- 同一时刻只允许一个任务（模块级互斥）；冲突返回 409。
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 403 | `FORBIDDEN` | 非 admin 调用 `POST /run` |
+| 404 | `SIMULATION_NOT_FOUND` | profile 不存在 |
+| 409 | `SIMULATION_BUSY` | 已有任务在运行 |
+| 409 | `SIMULATION_DISABLED` | profile `enabled=0` |
+| 400 | `SIMULATION_DATE_INVALID` | 最新交易日早于 profile 起点 |
+| 503 | `SIMULATION_QUOTE_UNAVAILABLE` | 行情库不可用 / 无法解析最新交易日 |
+| 500 | `SIMULATION_CLI_NOT_FOUND` / `SIMULATION_TRIGGER_FAILED` | CLI 入口缺失 / 启动失败 |
+
+#### 9.10.4 执行器与调度
+
+- 执行方式：父进程 `spawn(process.execPath, ...)` 调回测 CLI；开发态 `--import tsx <src cli.ts>`，生产态 `<dist/services/backtest/cli.js>`。禁止在 Fastify 事件循环内直接跑 `runBacktest`（同步 CPU，约 65s/策略）。
+- CLI 参数：`run --start <profile.startDate> --end <endDate> --strategy <id> --universe <mode> --cash <initialCash> --benchmark <symbol> --risk-free-rate <rf> --params <json> --db <backtestDb> --run-id sim-<profileId> --replace-existing`。
+- 状态归属：父进程在 spawn 前写 `running`；退出码 0 且能读到对应 `bt_run` 后写 `success`；超时/非 0/无 run 结果写 `failed`。`SIMULATION_TIMEOUT_MS` 默认 30 分钟；stdout/stderr 仅保留末尾 4000 字符用于错误详情。
+- 启动恢复：路由注册时调用 `recoverInterruptedSimulationRuns()`，把遗留 `running` 置为 `failed`；**不得**放在 `BacktestStore` 构造函数（子进程打开库会误重置父进程状态）。
+- 调度：17:15（Asia/Shanghai，周一至周五）`simulation-daily`，在 17:01-17:05 链路之后；通过既有 `enqueueStage(..., waitForQuoteUpdate=true)` 等待 tdx2db 写窗口并串行执行。每日遍历 `enabled=1` 的 profile；单条失败不阻塞后续；汇总写 `system_log(log_type=simulation)`。
+- 每日重跑使用确定性 `run_id=sim-<profileId>` + `--replace-existing`；`simulation_profile.latest_run_id` **不加外键**，否则删除旧 run 会被反向阻塞。
+
+#### 9.10.5 安全、性能与测试
+
+- 读取仅要求登录；触发必须 `role=admin`（路由层拦截，前端同时隐藏入口）。`user_id` 不从请求读取（该能力为全局研究数据，不分用户）。
+- 列表只查 `bt_run` + `bt_metric`，不拉逐日序列；详情才读 `bt_equity/bt_trade/bt_round_trip/bt_skipped/bt_attribution`。
+- 前端 `/simulation` 只通过 HTTP API 取数；禁止 import `packages/core`。
+- 测试载体：`tests/unit/simulationStore.test.ts`、`tests/unit/simulationRunner.test.ts`、`tests/integration/simulation-api.test.ts`、`apps/frontend/tests/unit/simulation-page.test.tsx`；调度顺序由 `tests/integration/cronSequence.test.ts` 覆盖。
+
+---
+
 ## 10. 性能与安全门槛
 
 ### 10.1 性能门槛
@@ -1368,6 +1467,50 @@ emotion_status TEXT CHECK (emotion_status IS NULL OR emotion_status IN ('极度�
 
 ---
 
+### 11.3 模拟回测 profile（2026-12-09 增补，T160）
+
+```sql
+CREATE TABLE IF NOT EXISTS simulation_profile (
+  id TEXT PRIMARY KEY,
+  strategy_id TEXT NOT NULL,
+  strategy_version TEXT NOT NULL,
+  label TEXT NOT NULL,
+  start_date TEXT NOT NULL,
+  initial_cash REAL NOT NULL,
+  params_json TEXT NOT NULL DEFAULT '{}',
+  universe_mode TEXT NOT NULL DEFAULT 'fixed',
+  benchmark_symbol TEXT NOT NULL DEFAULT 'sh510300',
+  risk_free_rate REAL NOT NULL DEFAULT 0,
+  run_id TEXT NOT NULL,
+  display_order INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  latest_run_id TEXT,
+  status TEXT NOT NULL DEFAULT 'idle',
+  last_started_at TEXT,
+  last_finished_at TEXT,
+  last_error TEXT,
+  last_end_date TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+```
+
+**内置种子**（`seedSimulationProfiles`，`INSERT OR IGNORE`，不覆盖已有 profile）：
+
+| id | strategy_id | version | label | start_date | cash | universe | benchmark | run_id | order |
+|---|---|---|---|---|---|---|---|---|---|
+| wufu-rotation | wufu-rotation | 5.2.0-m3 | 五福轮动 | 2023-01-03 | 100000 | dynamic | sh510300 | sim-wufu-rotation | 1 |
+| dualmomentum | dualmomentum | das-3.3 | 双动量轮动 | 2023-01-03 | 100000 | fixed | sh000300 | sim-dualmomentum | 2 |
+
+**约束**：
+
+- `latest_run_id` **不加外键**；每日 `--replace-existing` 会先删旧 `bt_run`，加 FK 会被 profile 反向阻塞。
+- `status ∈ {idle, running, success, failed}`（运行时校验；SQLite 侧不另加 CHECK，避免后续扩展再重建表）。
+- 旧库升级：`CREATE TABLE IF NOT EXISTS` 即可（只新增表，不改既有表约束）；无需迁移框架。
+- 种子回填：`latest_run_id IS NULL` 时，按 `strategy_id` 取最近一次 `bt_run(status='success')` 回填 `latest_run_id/last_end_date/last_finished_at/strategy_version/status='success'`。
+
+---
+
 ## 12. 验收用例映射
 
 | Requirements 不变量 | 验收用例（SDD §12.5 载体） |
@@ -1389,6 +1532,7 @@ emotion_status TEXT CHECK (emotion_status IS NULL OR emotion_status IN ('极度�
 | `INV-S3-*`（交易类型与成本语义） | `movingWeightedCost`（core）+ `positionCalculator.test.ts` |
 | `INV-S1-1` ~ `INV-S1-7`（标的联想） | `symbolSearch.test.ts` + `symbolDict.test.ts`（T136 快照 / 拼音 / 免前缀） |
 | `INV-S6-10` ~ `INV-S6-17`（K 线交易标记） | `klineTrades.test.ts` + `Kline.test.tsx`（T152） |
+| `INV-S9-1` ~ `INV-S9-10`（模拟回测） | `simulationStore.test.ts` + `simulationRunner.test.ts` + `simulation-api.test.ts` + `simulation-page.test.tsx`（T160）；调度顺序 `cronSequence.test.ts` |
 
 **V3.7 补录映射（2026-10-26 交叉审计，测试载体待 T138~T141 后续 commit 补齐）**：
 
@@ -1437,14 +1581,15 @@ emotion_status TEXT CHECK (emotion_status IS NULL OR emotion_status IN ('极度�
 | （Review 页 tab） | 流水 / **交易对**双 tab + 复盘编辑 | `GET /api/review/pairs`、`PATCH /api/review/pairs/:id` | §5.1/5.2 | T150 |
 | （持仓页增强） | 券商列 / 现金类分区 / 手工成组 | `GET /api/holding` + `asset_class` 快照 | §3.4.1 | T146 |
 | （现有 Kline 页增强） | 4 类交易标记 + 图例/开关 + 同日明细面板 | `GET /api/quote/:symbol/kline`（新增 `trades[]`） | §5.4 | T152 |
+| `/simulation` | 模拟回测（策略概览/详情/净值回撤/周期收益/成交/admin 触发） | `GET /api/simulations`、`GET /api/simulations/:id`、`POST /api/simulations/:id/run` | §4.4 | T160 |
 | （全端联想增强） | 防抖/键盘/现金标签/唯一命中自动确认 | `GET /api/symbols/search`（T136 symbol_dict 快照） | §2.1/2.2 | T142 |
 
 ### 13.2 组件分层（沿用 `SDD.md` §2.12 的 Pages / Business / Common / Feature 四层）
 
 | 层 | 新增 | 依赖 |
 |---|---|---|
-| Pages | `BrokerImport` / `BrokerReconcile` / `PortfolioReturn` / `RiskCheck` / `StrategyEffectiveness` 路由容器 | Business + Common |
-| Business | `BrokerImportWizard`、`ReconcileReport`、`ComplementDialog`、`PortfolioReturnCard`、`RiskCheckCard`、`StrategyConfigForm`、`SignalLifecyclePanel`（采纳/忽略/快照/关联）、`ReviewPairsTable`、`ReviewEditForm`、`KlineTradeMarkerOverlay` | Common + Feature + `@/api/client` |
+| Pages | `BrokerImport` / `BrokerReconcile` / `PortfolioReturn` / `RiskCheck` / `StrategyEffectiveness` / `Simulation` 路由容器 | Business + Common |
+| Business | `BrokerImportWizard`、`ReconcileReport`、`ComplementDialog`、`PortfolioReturnCard`、`RiskCheckCard`、`StrategyConfigForm`、`SignalLifecyclePanel`（采纳/忽略/快照/关联）、`ReviewPairsTable`、`ReviewEditForm`、`KlineTradeMarkerOverlay`、`SimulationPerformanceChart`（页面内 SVG 净值/回撤） | Common + Feature + `@/api/client` |
 | Feature（store） | 扩展 `holdingStore`（含 broker/asset_class 维度）；新增 `brokerStore`（批次/报告缓存，React Query） | API client |
 
 **硬约束**：前端**只走 HTTP API**（`apps/frontend` 禁止 import `packages/core`，AGENTS 硬约束）；
@@ -1452,8 +1597,10 @@ emotion_status TEXT CHECK (emotion_status IS NULL OR emotion_status IN ('极度�
 
 ### 13.3 与既有页面的关系
 
-- 不新增全局导航项：券商对账挂在「数据」分组下（PRD §3 导航 `数据 → 券商对账`）；
+- 不新增全局导航分组：券商对账挂在「券商」分组下（PRD §3 导航 `数据 → 券商对账`）；
   收益/体检挂 Dashboard 二级入口；策略三页挂「策略」分组。
+- **例外（T160，ADR-033）**：模拟回测作为「交易与持仓」组的新入口（`/simulation`，排在纸面账户之后），
+  因为它是独立的策略研究能力，不并入纸面账户或策略配置页。
 
 ---
 
@@ -1465,3 +1612,4 @@ emotion_status TEXT CHECK (emotion_status IS NULL OR emotion_status IN ('极度�
 | 2026-10-26 | V3.2-1 | 交叉审计补全：§11.2 T128/T129 定稿回填；§12 补 V3.7 不变量映射（T138~T141）；**新增 §13 前端 V3 架构**（V3.8 T142~T150 页面规格）；§11 新增 `user_fee_config`（T140，见 §13/plan V3.7） |
 | 2026-10-26 | V3.3-1 | §11 DDL 同步：user_trade_record 复盘/费用列、user_strategy_signal 生命周期列、user_fee_config 表（与 configStore.ts 权威源对齐） |
 | 2026-10-30 | V3.9-1 | 新增 §9.9 K 线交易标记契约（T152）：`trades[]`、跨券商合并持仓回放、复权价、窗口/同日多笔/降级；§10.1 性能门槛、§12 验收映射、§13 前端组件同步 |
+| 2026-12-09 | V3.16-1 | 新增 §9.10 模拟回测 API/触发/执行器契约、§11.3 `simulation_profile` DDL；§0.1 修改清单、§12 验收映射、§13 前端路由同步；决策见 ADR-033，业务见 Requirements §5.4 |

@@ -452,6 +452,10 @@ interface RunArgs {
   priceMode: 'open' | 'close';
   benchmark: string;
   dbPath: string | null;
+  /** 定时模拟回测使用确定性 run_id（普通 CLI 调用不传则随机 UUID） */
+  runId: string | null;
+  /** 同 run_id 已存在时先删后插（定时模拟回测每日覆盖） */
+  replaceExisting: boolean;
   divisor: number;
   topN: number;
   /** 策略参数（JSON；缺省用策略默认值）—— M4 复现单组参数用 */
@@ -463,7 +467,7 @@ interface RunArgs {
   transferFeeRate: number;
 }
 
-const RUN_USAGE = `用法: tsx apps/backend/src/services/backtest/cli.ts run --start <YYYY-MM-DD> --end <YYYY-MM-DD> [--strategy buy-and-hold|wufu-rotation|dualmomentum] [--symbol sh510300] [--weight 1] [--rebalance] [--cash 100000] [--risk-free-rate 0.02] [--universe fixed|weak|dynamic] [--indexes sh000300,sh000510,sz399101,sz399006] [--price open|close] [--benchmark sh510300] [--db <path>|--no-db] [--divisor 20000] [--top-n 300] [--stamp-duty-rate 0.001] [--transfer-fee-rate 0.00002] [--no-missing-bar] [--no-zero-volume]`;
+const RUN_USAGE = `用法: tsx apps/backend/src/services/backtest/cli.ts run --start <YYYY-MM-DD> --end <YYYY-MM-DD> [--strategy buy-and-hold|wufu-rotation|dualmomentum] [--symbol sh510300] [--weight 1] [--rebalance] [--cash 100000] [--risk-free-rate 0.02] [--universe fixed|weak|dynamic] [--indexes sh000300,sh000510,sz399101,sz399006] [--price open|close] [--benchmark sh510300] [--db <path>|--no-db] [--run-id <id>] [--replace-existing] [--divisor 20000] [--top-n 300] [--stamp-duty-rate 0.001] [--transfer-fee-rate 0.00002] [--no-missing-bar] [--no-zero-volume]`;
 
 function parseRunArgs(argv: readonly string[]): RunArgs {
   const options: RunArgs = {
@@ -480,6 +484,8 @@ function parseRunArgs(argv: readonly string[]): RunArgs {
     priceMode: 'open',
     benchmark: 'sh510300',
     dbPath: resolveBacktestDbPath(),
+    runId: null,
+    replaceExisting: false,
     divisor: 20000,
     topN: 300,
     params: {},
@@ -568,6 +574,17 @@ function parseRunArgs(argv: readonly string[]): RunArgs {
         break;
       case '--no-db':
         options.dbPath = null;
+        break;
+      case '--run-id': {
+        const v = readValue().trim();
+        if (!/^[A-Za-z0-9._:-]{1,128}$/.test(v)) {
+          throw new Error(`--run-id 只允许字母/数字/._:- 且长度 1~128（收到 ${v}）`);
+        }
+        options.runId = v;
+        break;
+      }
+      case '--replace-existing':
+        options.replaceExisting = true;
         break;
       case '--divisor':
         options.divisor = Number(readValue());
@@ -822,6 +839,8 @@ async function runCommand(argv: readonly string[]): Promise<void> {
         startedAt,
         finishedAt: new Date().toISOString(),
         attribution: toAttributionRows(attribution),
+        runId: args.runId ?? undefined,
+        replaceExisting: args.replaceExisting,
       });
     } finally {
       store.close();

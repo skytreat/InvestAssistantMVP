@@ -300,6 +300,12 @@ const ROUTE_CASES: RouteCase[] = [
   { method: 'GET', url: '/api/paper/accounts/:id/equity' },
   { method: 'GET', url: '/api/paper/accounts/:id/report' },
 
+  // ── 模拟回测（T160）──
+  // 未携带 profile 的详情/触发返回 404 错误 envelope；列表在无行情时也返回 envelope。
+  { method: 'GET', url: '/api/simulations' },
+  { method: 'GET', url: '/api/simulations/:id' },
+  { method: 'POST', url: '/api/simulations/:id/run', payload: { force: false } },
+
   // ── 管理员 ──
   { method: 'GET', url: '/api/admin/datacheck/result' },
   { method: 'POST', url: '/api/admin/datacheck/trigger', timeout: 60_000 },

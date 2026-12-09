@@ -296,9 +296,9 @@ sudo journalctl -u caddy -f
 脚本只在 Caddy 已安装且提供 `CADDY_DOMAIN` / `CADDY_EMAIL` 时渲染
 `deploy/Caddyfile` 并重启 Caddy。`deploy/Caddyfile` 是模板，不能直接复制使用。
 
-## 17:00-17:05 Cron 链路
+## 17:00-17:15 Cron 链路
 
-> ⚠️ **时区（T108）**：服务器系统时区是 `Etc/UTC`，因此 timer 与 4 段 Fastify cron
+> ⚠️ **时区（T108）**：服务器系统时区是 `Etc/UTC`，因此 timer 与 6 段 Fastify cron
 > **都显式指定 `Asia/Shanghai`**。不要依赖服务器本地时区；也不要修改系统时区
 > （SQLite 的 `datetime('now','localtime')` 依赖它）。
 
@@ -307,7 +307,9 @@ sudo journalctl -u caddy -f
 17:01（北京时间）Fastify cron -> 读取 tdx2db 结果并写 system_log，然后 C1-C12 数据校验
 17:02（北京时间）Fastify cron -> 插件信号生成（依赖 DuckDB）
 17:03（北京时间）Fastify cron -> 除权事件同步
+17:04（北京时间）Fastify cron -> 纸面账户日更（结算 T → 决策 T+1）
 17:05（北京时间）Fastify cron -> 热备份（SQLite 恒常执行；DuckDB COPY TO 受 ENABLE_QUOTE_BACKUP 控制）
+17:15（北京时间）Fastify cron -> 模拟回测（串行跑启用 profile；子进程执行，不阻塞 API）
 ```
 
 Fastify 在 17:00 窗口内检测到哨兵后会释放 DuckDB 读连接；外部写完成后惰性重建。
@@ -316,9 +318,9 @@ Node 自己触发补跑时走 `rerunQuoteUpdate()` 的主动让锁路径（ADR-0
 > **等待写窗口**：17:01 校验会轮询 `.tdx2db-writing`，默认最长等待 **85 分钟**
 > （`tdx2db.service` 的 `TimeoutStartSec=4500` = 75 分钟，覆盖「2 次尝试 × 30 分钟
 > + 5 分钟重试间隔 + ExecStartPre」，再留 10 分钟余量；可用
-> `TDX2DB_SENTINEL_WAIT_MS` 覆盖）。后三段通过串行队列等待前一段完成，
-> 因此 tdx2db 即使运行 10+ 分钟，四段也会在更新结束后按
-> 「校验 → 信号 → 除权 → 备份」执行，而不是在 17:01-17:05 各自撞写窗口。
+> `TDX2DB_SENTINEL_WAIT_MS` 覆盖）。后续各段通过串行队列等待前一段完成，
+> 因此 tdx2db 即使运行 10+ 分钟，六段也会在更新结束后按
+> 「校验 → 信号 → 除权 → 纸面日更 → 备份 → 模拟回测」执行，而不是在 17:01-17:15 各自撞写窗口。
 
 **更新结果可见性（T105/T106）**：17:01 会执行 `systemctl show tdx2db.service`，把
 `Result` / `ExecMainStatus` / 起止时间写入 `system_log`（`log_type=tdx2db_update`）。

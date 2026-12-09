@@ -82,6 +82,8 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/candidates', label: '候选池', group: '交易与持仓' },
   // PA-13/PA-14：纸面账户（与真实资产分区展示，不混入仪表盘）
   { to: '/paper', label: '纸面账户', group: '交易与持仓' },
+  // 固定起点多策略模拟回测（独立于纸面账户）
+  { to: '/simulation', label: '模拟回测', group: '交易与持仓' },
   // V3.8 T143/T144：券商对账域（PRD_v3 §3 导航「数据 → 券商对账」；仅 admin 可见，SDD_v3 §10.3）
   { to: '/broker/reconcile', label: '券商对账', group: '券商', adminOnly: true },
   { to: '/settings', label: '设置', group: '策略与设置' },

@@ -106,7 +106,7 @@
    > **tsc 红而 CI 绿**（这正是 T86 修的那个盲区）。
    **固定目录结构（禁止擅自新增/删除 workspace）**：
    - `packages/core` —— 核心复用层（ESM + CJS 双格式 + d.ts），**零业务依赖**，存放移动加权成本、RSI/MACD、插件接口契约等纯算法代码
-   - `apps/backend` —— Fastify 后端（systemd 管理普通进程），**依赖 core**；包含 C1-C12 校验、插件引擎、API handler、备份 cron（@fastify/schedule，17:01-17:05）
+   - `apps/backend` —— Fastify 后端（systemd 管理普通进程），**依赖 core**；包含 C1-C12 校验、插件引擎、API handler、备份/模拟回测 cron（@fastify/schedule，17:01-17:15）
    - `apps/frontend` —— Vite + React + TS SPA 前端，**只发静态资源**，零 Node 运行时
 
    **跨 workspace 依赖规则**：
@@ -118,13 +118,13 @@
        TDX2DB["tdx2db Go 二进制<br/>（systemd timer 17:00 触发）"] --> DUCKDB["DuckDB 行情层"]
        B --> DUCKDB
        subgraph Backend["apps/backend 内部"]
-           Cron["@fastify/schedule<br/>（校验 / 信号 / 除权 / 备份）"] --> SQLITE["SQLite 业务层"]
+           Cron["@fastify/schedule<br/>（校验 / 信号 / 除权 / 纸面日更 / 备份 / 模拟回测）"] --> SQLITE["SQLite 业务层"]
            Handler["API handlers"] --> SQLITE
            Handler --> DUCKDB
            Handler --> C
        end
    ```
-   **apps/frontend 禁止直接 import packages/core**——前后端通过 HTTP API 通信，算法口径一致性靠 golden 数据集在 CI 里验证；**行情更新由独立的 tdx2db Go 二进制 + systemd timer 触发**（17:00），Fastify 进程只负责后续 4 段（校验 / 信号 / 除权 / 备份，@fastify/schedule 内部调度）。
+   **apps/frontend 禁止直接 import packages/core**——前后端通过 HTTP API 通信，算法口径一致性靠 golden 数据集在 CI 里验证；**行情更新由独立的 tdx2db Go 二进制 + systemd timer 触发**（17:00），Fastify 进程只负责后续 6 段（校验 / 信号 / 除权 / 纸面日更 / 备份 / 模拟回测，@fastify/schedule 内部调度）。
 4. 后端web框架：Fastify；前端Vite+React+TS；（微信小程序 + 云函数为 V2 Out-Scope，MVP 不实现）。
 5. core包输出 ESM + CJS 双格式 + d.ts 类型声明（当前仅桌面后端使用 CJS 格式，ESM 供后续前端 SSR 或 V2 云函数预留）。
 
@@ -135,7 +135,7 @@
 4. `user_asset_rel` 唯一索引固定三列：`(user_openid, asset_code, rel_type)`，**不能改为两列**，保证watch/hold/candidate可独立共存。
 5. 桌面Node服务**仅监听127.0.0.1；CORS仅允许127.0.0.1**，禁止监听0.0.0.0。
 6. 行情约束：云端云数据库**不存储全市场日线**；全市场日线仅存在桌面本地 **DuckDB + SQLite 双数据库**（DuckDB 行情层只读、可重建；SQLite 业务层可写、不可重建）。
-7. 行情时间链（**MVP 阶段，systemd timer + Fastify 内部 cron 混合调度**）：`17:00 systemd timer 触发 tdx2db Go 二进制 → 17:01-17:03 Fastify @fastify/schedule 触发 C1-C12 校验 + 插件信号生成 → 17:05 Fastify cron 触发备份（SQLite 恒常 + DuckDB 受 `ENABLE_QUOTE_BACKUP` 控制，默认开启）`。**tdx2db 独立进程化**，不受 Node 进程生命周期影响；Fastify 内部 4 段任务共享同一数据库连接池和插件引擎实例。
+7. 行情时间链（**MVP 阶段，systemd timer + Fastify 内部 cron 混合调度**）：`17:00 systemd timer 触发 tdx2db Go 二进制 → 17:01-17:04 Fastify @fastify/schedule 触发 C1-C12 校验 + 插件信号生成 + 除权 + 纸面日更 → 17:05 Fastify cron 触发备份（SQLite 恒常 + DuckDB 受 `ENABLE_QUOTE_BACKUP` 控制，默认开启）→ 17:15 Fastify cron 触发模拟回测（子进程执行，串行跑启用 profile）`。**tdx2db 独立进程化**，不受 Node 进程生命周期影响；Fastify 内部 6 段任务共享同一数据库连接池和插件引擎实例。
 8. 任务粒度控制1‑3人天；大任务不要继续膨胀，可拆分子任务。
 9. 新增npm依赖必须说明理由，禁止随意引入第三方库。
 

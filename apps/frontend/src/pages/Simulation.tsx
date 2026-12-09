@@ -1,0 +1,816 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { api } from '../api/client';
+import { isOkEnvelope } from '../api/envelope';
+import { extractErrorMessage } from '../api/errors';
+import AssetLink from '../components/AssetLink';
+import Spinner from '../components/Spinner';
+import { useUserStore } from '../store/user';
+import { COLORS, RADIUS, SPACING, TYPO } from '../theme/tokens';
+import {
+  buttonDisabledStyle,
+  buttonStyle,
+  cardStyle,
+  cardTitleStyle,
+  errorStyle,
+  pageContainerStyle,
+  successStyle,
+  tableStyle,
+  thStyle,
+  titleStyle,
+} from '../theme/styles';
+
+type SimulationStatus = 'idle' | 'running' | 'success' | 'failed';
+
+interface SimulationProfile {
+  id: string;
+  strategyId: string;
+  strategyVersion: string;
+  label: string;
+  startDate: string;
+  initialCash: number;
+  benchmarkSymbol: string;
+  displayOrder: number;
+  enabled: boolean;
+  latestRunId: string | null;
+  status: SimulationStatus;
+  lastStartedAt: string | null;
+  lastFinishedAt: string | null;
+  lastError: string | null;
+  lastEndDate: string | null;
+}
+
+interface BacktestRun {
+  runId: string;
+  strategyId: string;
+  strategyVersion: string;
+  strategyName: string;
+  startDate: string;
+  endDate: string;
+  initialCash: number;
+  benchmarkSymbol: string;
+  status: string;
+  finishedAt: string | null;
+}
+
+interface SimulationListItem {
+  profile: SimulationProfile;
+  run: BacktestRun | null;
+  metrics: Record<string, unknown>;
+}
+
+interface SimulationEquityPoint {
+  date: string;
+  equity: number;
+  drawdownRatio: number;
+  exposure: number;
+}
+
+interface SimulationTrade {
+  seq: number;
+  date: string;
+  symbol: string;
+  side: string;
+  qty: number;
+  price: number;
+  fee: number;
+  slippageCost: number;
+  reason: string;
+}
+
+interface SimulationDetail {
+  latestQuoteDate: string | null;
+  profile: SimulationProfile;
+  run: BacktestRun | null;
+  metrics: Record<string, unknown>;
+  equity: SimulationEquityPoint[];
+  trades: SimulationTrade[];
+  roundTrips: Array<{ seq: number; symbol: string; openDate: string; closeDate: string; pnl: number }>;
+  skipped: Array<{ seq: number; date: string; symbol: string; reason: string }>;
+  attribution: Array<{ bucketType: string; bucketKey: string; contributionPct: number }>;
+}
+
+const STATUS_LABEL: Record<SimulationStatus, string> = {
+  idle: '未运行',
+  running: '运行中',
+  success: '已完成',
+  failed: '失败',
+};
+
+function statusStyle(status: SimulationStatus): React.CSSProperties {
+  const map: Record<SimulationStatus, { bg: string; color: string; border: string }> = {
+    idle: { bg: COLORS.bgPillNeutral, color: COLORS.textPillNeutral, border: COLORS.borderPillNeutral },
+    running: { bg: COLORS.bgPillWarning, color: COLORS.textPillWarning, border: COLORS.borderPillWarning },
+    success: { bg: COLORS.bgPillSuccess, color: COLORS.textPillSuccess, border: COLORS.borderPillSuccess },
+    failed: { bg: COLORS.bgPillDanger, color: COLORS.textPillDanger, border: COLORS.borderPillDanger },
+  };
+  const c = map[status];
+  return {
+    display: 'inline-block',
+    padding: '1px 8px',
+    borderRadius: RADIUS.sm,
+    fontSize: TYPO.captionSize,
+    background: c.bg,
+    color: c.color,
+    border: `1px solid ${c.border}`,
+    whiteSpace: 'nowrap',
+  };
+}
+
+function num(metrics: Record<string, unknown>, key: string): number | null {
+  const value = metrics[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function pct(value: number | null | undefined, digits = 2): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+  return `${(value * 100).toFixed(digits)}%`;
+}
+
+function money(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+  return value.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+}
+
+function ratio(value: number | null | undefined, digits = 2): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+  return value.toFixed(digits);
+}
+
+function parseMonthlyReturns(metrics: Record<string, unknown>): Array<{ month: string; returnPct: number }> {
+  const raw = metrics.monthlyReturns;
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ month: string; returnPct: number }> = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== 'object') continue;
+    const row = item as { month?: unknown; returnPct?: unknown };
+    if (typeof row.month === 'string' && typeof row.returnPct === 'number') {
+      out.push({ month: row.month, returnPct: row.returnPct });
+    }
+  }
+  return out.sort((a, b) => a.month.localeCompare(b.month));
+}
+
+/** 净值 + 回撤（极简 SVG，不引图表库；与纸面账户/K 线图的零依赖口径一致） */
+function PerformanceChart({ points }: { points: SimulationEquityPoint[] }) {
+  const [start, setStart] = useState(0);
+  const maxStart = Math.max(0, points.length - 2);
+  const safeStart = Math.min(start, maxStart);
+  const view = points.slice(safeStart);
+
+  if (points.length < 2 || view.length < 2) {
+    return (
+      <p style={{ color: COLORS.textMuted, fontSize: TYPO.smallSize }}>
+        净值点不足（至少 2 个交易日才能绘制曲线）
+      </p>
+    );
+  }
+
+  const W = 760;
+  const H = 230;
+  const pad = 10;
+  const equityH = 155;
+  const ddTop = 178;
+  const ddH = 42;
+  const values = view.map((p) => p.equity);
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  const maxDd = Math.max(0.0001, ...view.map((p) => p.drawdownRatio));
+  const step = (W - pad * 2) / (view.length - 1);
+  const coords = view.map((p, i) => {
+    const x = pad + i * step;
+    const y = pad + (1 - (p.equity - min) / span) * (equityH - pad * 2);
+    return `${x.toFixed(2)},${y.toFixed(2)}`;
+  });
+  const first = view[0];
+  const last = view[view.length - 1];
+
+  return (
+    <div>
+      <svg
+        role="img"
+        aria-label={`模拟回测净值与回撤：${first.date} 至 ${last.date}，共 ${view.length} 个交易日`}
+        viewBox={`0 0 ${W} ${H}`}
+        style={{
+          width: '100%',
+          height: 250,
+          background: COLORS.headerBg,
+          border: `1px solid ${COLORS.borderLight}`,
+          borderRadius: RADIUS.base,
+        }}
+      >
+        <line
+          x1={pad}
+          y1={equityH}
+          x2={W - pad}
+          y2={equityH}
+          stroke={COLORS.borderMedium}
+          strokeWidth={0.6}
+        />
+        <polyline fill="none" stroke={COLORS.brand} strokeWidth={1.6} points={coords.join(' ')} />
+        {view.map((p, i) => {
+          const height = Math.max(0.5, (p.drawdownRatio / maxDd) * ddH);
+          return (
+            <rect
+              key={`${p.date}-${i}`}
+              x={pad + i * step - Math.max(0.5, step * 0.35)}
+              y={ddTop + (ddH - height)}
+              width={Math.max(1, step * 0.7)}
+              height={height}
+              fill={COLORS.danger}
+              opacity={0.55}
+            />
+          );
+        })}
+        <text x={pad} y={ddTop - 6} fontSize={10} fill={COLORS.textSecondary}>
+          回撤（最大 {pct(maxDd)}）
+        </text>
+        <text x={pad} y={H - 4} fontSize={10} fill={COLORS.textMuted}>
+          {first.date}
+        </text>
+        <text x={W - pad} y={H - 4} fontSize={10} fill={COLORS.textMuted} textAnchor="end">
+          {last.date}
+        </text>
+      </svg>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: SPACING.gapBase,
+          marginTop: SPACING.gapTight,
+          fontSize: TYPO.captionSize,
+          color: COLORS.textSecondary,
+        }}
+      >
+        <span>时间轴</span>
+        <input
+          type="range"
+          aria-label="净值曲线起始时间"
+          min={0}
+          max={maxStart}
+          value={safeStart}
+          onChange={(e) => setStart(Number(e.target.value))}
+          style={{ flex: 1 }}
+        />
+        <span style={{ minWidth: 78, textAlign: 'right' }}>{first.date}</span>
+      </div>
+      <div style={{ fontSize: TYPO.captionSize, color: COLORS.textSecondary, marginTop: SPACING.gapTight }}>
+        区间 {first.date} → {last.date}；净值 {money(min)} ~ {money(max)}
+      </div>
+    </div>
+  );
+}
+
+function MetricCard({ label, value, tone }: { label: string; value: string; tone?: 'up' | 'down' }) {
+  return (
+    <div
+      style={{
+        border: `1px solid ${COLORS.borderLight}`,
+        borderRadius: RADIUS.sm,
+        padding: '8px 10px',
+        background: COLORS.headerBg,
+      }}
+    >
+      <div style={{ fontSize: TYPO.captionSize, color: COLORS.textSecondary }}>{label}</div>
+      <div
+        style={{
+          fontSize: TYPO.h2Size,
+          fontWeight: 600,
+          color: tone === 'up' ? COLORS.textSuccess : tone === 'down' ? COLORS.danger : COLORS.textPrimary,
+        }}
+      >
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function toneOf(value: number | null): 'up' | 'down' | undefined {
+  if (value === null || value === 0) return undefined;
+  return value > 0 ? 'up' : 'down';
+}
+
+function PeriodReturns({ metrics }: { metrics: Record<string, unknown> }) {
+  const monthly = parseMonthlyReturns(metrics);
+  if (monthly.length === 0) return null;
+  const years = Array.from(new Set(monthly.map((m) => m.month.slice(0, 4)))).sort();
+  const byMonth = new Map(monthly.map((m) => [m.month, m.returnPct]));
+  const yearReturn = (year: string): number => {
+    let value = 1;
+    for (let m = 1; m <= 12; m++) {
+      const r = byMonth.get(`${year}-${String(m).padStart(2, '0')}`);
+      if (r !== undefined) value *= 1 + r;
+    }
+    return value - 1;
+  };
+
+  return (
+    <div style={{ overflowX: 'auto', minWidth: 0 }}>
+      <table style={{ ...tableStyle, fontSize: TYPO.captionSize }}>
+        <thead>
+          <tr>
+            <th style={thStyle}>年份</th>
+            {Array.from({ length: 12 }, (_, i) => (
+              <th key={i} style={{ ...thStyle, textAlign: 'right', padding: '4px 5px' }}>
+                {i + 1}月
+              </th>
+            ))}
+            <th style={{ ...thStyle, textAlign: 'right' }}>年度</th>
+          </tr>
+        </thead>
+        <tbody>
+          {years.map((year) => (
+            <tr key={year}>
+              <td style={periodCellStyle}>{year}</td>
+              {Array.from({ length: 12 }, (_, i) => {
+                const key = `${year}-${String(i + 1).padStart(2, '0')}`;
+                const value = byMonth.get(key);
+                return (
+                  <td
+                    key={key}
+                    style={{
+                      ...periodCellStyle,
+                      textAlign: 'right',
+                      color:
+                        value === undefined
+                          ? COLORS.textMuted
+                          : value >= 0
+                            ? COLORS.textSuccess
+                            : COLORS.danger,
+                    }}
+                  >
+                    {value === undefined ? '—' : `${(value * 100).toFixed(1)}%`}
+                  </td>
+                );
+              })}
+              <td
+                style={{
+                  ...periodCellStyle,
+                  textAlign: 'right',
+                  fontWeight: 600,
+                  color: yearReturn(year) >= 0 ? COLORS.textSuccess : COLORS.danger,
+                }}
+              >
+                {pct(yearReturn(year), 1)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+const periodCellStyle: React.CSSProperties = {
+  borderBottom: `1px solid ${COLORS.borderLight}`,
+  padding: '3px 5px',
+  whiteSpace: 'nowrap',
+};
+
+const tdStyle: React.CSSProperties = {
+  borderBottom: `1px solid ${COLORS.borderLight}`,
+  padding: '4px 8px',
+};
+
+function TradeTable({ rows }: { rows: SimulationTrade[] }) {
+  const recent = rows.slice(-50).reverse();
+  return (
+    <div style={{ overflowX: 'auto', minWidth: 0 }}>
+      <table style={{ ...tableStyle, fontSize: TYPO.captionSize }}>
+        <thead>
+          <tr>
+            <th style={thStyle}>日期</th>
+            <th style={thStyle}>标的</th>
+            <th style={thStyle}>方向</th>
+            <th style={thStyle}>数量</th>
+            <th style={thStyle}>价格</th>
+            <th style={thStyle}>费用</th>
+            <th style={thStyle}>原因</th>
+          </tr>
+        </thead>
+        <tbody>
+          {recent.map((trade) => (
+            <tr key={trade.seq}>
+              <td style={tdStyle}>{trade.date}</td>
+              <td style={tdStyle}>
+                <AssetLink assetCode={trade.symbol} variant="inline" />
+              </td>
+              <td style={{ ...tdStyle, color: trade.side === 'buy' ? COLORS.danger : COLORS.textSuccess }}>
+                {trade.side === 'buy' ? '买入' : '卖出'}
+              </td>
+              <td style={tdStyle}>{money(trade.qty)}</td>
+              <td style={tdStyle}>{trade.price.toFixed(4)}</td>
+              <td style={tdStyle}>{money(trade.fee + trade.slippageCost)}</td>
+              <td style={{ ...tdStyle, maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {trade.reason || '—'}
+              </td>
+            </tr>
+          ))}
+          {recent.length === 0 && (
+            <tr>
+              <td colSpan={7} style={{ ...tdStyle, color: COLORS.textMuted }}>
+                暂无成交记录
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+      {rows.length > 50 && (
+        <div style={{ fontSize: TYPO.captionSize, color: COLORS.textMuted, marginTop: SPACING.gapTight }}>
+          仅展示最近 50 条（共 {rows.length} 条）
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function Simulation() {
+  const role = useUserStore((s) => s.role);
+  const isAdmin = role === 'admin';
+  const [items, setItems] = useState<SimulationListItem[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<SimulationDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [triggering, setTriggering] = useState(false);
+  const [force, setForce] = useState(false);
+  const [triggerMessage, setTriggerMessage] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  const loadList = useCallback(async () => {
+    try {
+      const res = await api.get('/simulations');
+      if (!isOkEnvelope(res.data)) {
+        setError(String(res.data?.message ?? '加载模拟回测列表失败'));
+        return;
+      }
+      const data = res.data.data as { latestQuoteDate: string | null; items: SimulationListItem[] };
+      const list = data.items ?? [];
+      setItems(list);
+      setSelectedId((prev) => {
+        if (prev && list.some((item) => item.profile.id === prev)) return prev;
+        return list[0]?.profile.id ?? null;
+      });
+      setError(null);
+    } catch (e) {
+      setError(extractErrorMessage(e, '加载模拟回测列表失败'));
+    }
+  }, []);
+
+  const loadDetail = useCallback(async (id: string) => {
+    try {
+      const res = await api.get(`/simulations/${id}`);
+      if (!isOkEnvelope(res.data)) {
+        setError(String(res.data?.message ?? '加载模拟回测详情失败'));
+        return;
+      }
+      setDetail(res.data.data as SimulationDetail);
+      setError(null);
+    } catch (e) {
+      setError(extractErrorMessage(e, '加载模拟回测详情失败'));
+    }
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      setLoading(true);
+      await loadList();
+      setLoading(false);
+    })();
+  }, [loadList]);
+
+  useEffect(() => {
+    if (!selectedId) {
+      setDetail(null);
+      return;
+    }
+    setDetail(null);
+    void loadDetail(selectedId);
+  }, [selectedId, loadDetail]);
+
+  const running = items.some((item) => item.profile.status === 'running');
+  useEffect(() => {
+    if (!running) return undefined;
+    const timer = setInterval(() => {
+      void loadList();
+      if (selectedId) void loadDetail(selectedId);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [running, selectedId, loadList, loadDetail]);
+
+  const handleTrigger = async () => {
+    if (!detail) return;
+    setTriggering(true);
+    setTriggerMessage(null);
+    try {
+      const res = await api.post(`/simulations/${detail.profile.id}/run`, { force });
+      if (!isOkEnvelope(res.data)) {
+        setTriggerMessage({
+          type: 'error',
+          message: String(res.data?.message ?? '触发模拟回测失败'),
+        });
+        return;
+      }
+      const data = res.data.data as { skipped?: boolean; endDate?: string | null };
+      setTriggerMessage({
+        type: 'success',
+        message: data.skipped
+          ? `已是最新交易日（${data.endDate ?? '—'}），无需重跑`
+          : '已提交后台运行，页面将自动刷新结果',
+      });
+      await loadList();
+      await loadDetail(detail.profile.id);
+    } catch (e) {
+      setTriggerMessage({ type: 'error', message: extractErrorMessage(e, '触发模拟回测失败') });
+    } finally {
+      setTriggering(false);
+    }
+  };
+
+  const latestQuoteDate = detail?.latestQuoteDate ?? null;
+  const stale =
+    latestQuoteDate !== null &&
+    detail?.run !== null &&
+    detail?.run !== undefined &&
+    detail.run.endDate < latestQuoteDate;
+
+  const metricCards = useMemo(() => {
+    const metrics = detail?.metrics ?? {};
+    const cumulative = num(metrics, 'cumulativeReturn');
+    const cagr = num(metrics, 'cagr');
+    const sharpe = num(metrics, 'sharpeRatio');
+    const mdd = num(metrics, 'maxDrawdownRatio');
+    const calmar = num(metrics, 'calmarRatio');
+    const winRate = num(metrics, 'winRate');
+    const exposure = num(metrics, 'averageExposure');
+    const roundTrips = num(metrics, 'closedRoundTrips');
+    return [
+      { label: '累计收益', value: pct(cumulative), tone: toneOf(cumulative) },
+      { label: '年化收益', value: pct(cagr), tone: toneOf(cagr) },
+      { label: '夏普比率', value: ratio(sharpe) },
+      { label: '最大回撤', value: mdd === null ? '—' : `-${pct(mdd)}`, tone: 'down' as const },
+      { label: 'Calmar', value: ratio(calmar) },
+      { label: '胜率', value: pct(winRate) },
+      { label: '平均仓位', value: pct(exposure) },
+      { label: '完整回合', value: roundTrips === null ? '—' : String(roundTrips) },
+    ];
+  }, [detail]);
+
+  return (
+    <div style={pageContainerStyle}>
+      <h1 style={titleStyle}>模拟回测</h1>
+
+      <div style={{ ...cardStyle, background: COLORS.bgDisclaimer }}>
+        <strong style={{ color: COLORS.textDisclaimer }}>固定起点 · 每日更新 · 非真实交易。</strong>
+        <span style={{ color: COLORS.textDisclaimer }}>
+          {' '}
+          策略均从各自起点按日回放，结果用于研究，不构成投资建议。
+        </span>
+      </div>
+
+      {error && <p style={errorStyle}>{error}</p>}
+      {loading && <Spinner />}
+
+      {!loading && items.length === 0 && (
+        <div style={cardStyle}>
+          <p style={{ margin: 0, color: COLORS.textSecondary }}>暂无模拟回测策略。</p>
+        </div>
+      )}
+
+      {items.length > 0 && (
+        <div style={cardStyle}>
+          <div style={cardTitleStyle}>策略概览</div>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+              gap: SPACING.gapRelaxed,
+            }}
+          >
+            {items.map((item) => {
+              const selected = item.profile.id === selectedId;
+              const cumulative = num(item.metrics, 'cumulativeReturn');
+              const cagr = num(item.metrics, 'cagr');
+              const mdd = num(item.metrics, 'maxDrawdownRatio');
+              const sharpe = num(item.metrics, 'sharpeRatio');
+              return (
+                <button
+                  key={item.profile.id}
+                  type="button"
+                  onClick={() => setSelectedId(item.profile.id)}
+                  style={{
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                    color: COLORS.textPrimary,
+                    background: selected ? COLORS.brandBg : COLORS.cardBg,
+                    border: `1px solid ${selected ? COLORS.borderSelectedPrimary : COLORS.borderLight}`,
+                    borderRadius: RADIUS.md,
+                    padding: SPACING.cardPadding,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: SPACING.gapBase,
+                    }}
+                  >
+                    <span style={{ fontWeight: 600 }}>{item.profile.label}</span>
+                    <span style={statusStyle(item.profile.status)}>{STATUS_LABEL[item.profile.status]}</span>
+                  </div>
+                  <div style={{ fontSize: TYPO.captionSize, color: COLORS.textSecondary, marginTop: 4 }}>
+                    {item.profile.strategyId}@{item.profile.strategyVersion} · 起点 {item.profile.startDate}
+                  </div>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      gap: '4px 10px',
+                      marginTop: SPACING.gapBase,
+                      fontSize: TYPO.captionSize,
+                      color: COLORS.textSecondary,
+                    }}
+                  >
+                    <span>累计 {pct(cumulative)}</span>
+                    <span>年化 {pct(cagr)}</span>
+                    <span>回撤 {mdd === null ? '—' : `-${pct(mdd)}`}</span>
+                    <span>夏普 {ratio(sharpe)}</span>
+                  </div>
+                  <div style={{ fontSize: TYPO.captionSize, color: COLORS.textMuted, marginTop: 6 }}>
+                    {item.profile.status === 'failed'
+                      ? (item.profile.lastError ?? '运行失败')
+                      : item.run
+                        ? `截至 ${item.run.endDate}${item.run.finishedAt ? ` · ${item.run.finishedAt.slice(0, 10)}` : ''}`
+                        : '尚无回测结果'}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div style={{ marginTop: SPACING.gapLoose }}>
+            <div style={cardTitleStyle}>策略池</div>
+            <div style={{ overflowX: 'auto', minWidth: 0 }}>
+              <table style={{ ...tableStyle, fontSize: TYPO.smallSize }}>
+                <thead>
+                  <tr>
+                    <th style={thStyle}>策略</th>
+                    <th style={thStyle}>状态</th>
+                    <th style={thStyle}>区间</th>
+                    <th style={thStyle}>年化</th>
+                    <th style={thStyle}>最大回撤</th>
+                    <th style={thStyle}>夏普</th>
+                    <th style={thStyle}>完整回合</th>
+                    <th style={thStyle}>最近更新</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((item) => (
+                    <tr
+                      key={item.profile.id}
+                      onClick={() => setSelectedId(item.profile.id)}
+                      style={{
+                        cursor: 'pointer',
+                        background: item.profile.id === selectedId ? COLORS.brandBg : undefined,
+                      }}
+                    >
+                      <td style={tdStyle}>
+                        <strong>{item.profile.label}</strong>
+                      </td>
+                      <td style={tdStyle}>
+                        <span style={statusStyle(item.profile.status)}>
+                          {STATUS_LABEL[item.profile.status]}
+                        </span>
+                      </td>
+                      <td style={tdStyle}>
+                        {item.run ? `${item.run.startDate} ~ ${item.run.endDate}` : '—'}
+                      </td>
+                      <td style={tdStyle}>{pct(num(item.metrics, 'cagr'))}</td>
+                      <td style={{ ...tdStyle, color: COLORS.danger }}>
+                        {num(item.metrics, 'maxDrawdownRatio') === null
+                          ? '—'
+                          : `-${pct(num(item.metrics, 'maxDrawdownRatio'))}`}
+                      </td>
+                      <td style={tdStyle}>{ratio(num(item.metrics, 'sharpeRatio'))}</td>
+                      <td style={tdStyle}>{ratio(num(item.metrics, 'closedRoundTrips'), 0)}</td>
+                      <td style={tdStyle}>{item.run?.finishedAt?.slice(0, 10) ?? '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {detail && (
+        <div style={cardStyle} data-testid="simulation-detail">
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              justifyContent: 'space-between',
+              gap: SPACING.gapRelaxed,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: SPACING.gapBase }}>
+                <span style={{ fontSize: TYPO.h2Size, fontWeight: 600 }}>{detail.profile.label}</span>
+                <span style={statusStyle(detail.profile.status)}>{STATUS_LABEL[detail.profile.status]}</span>
+              </div>
+              <div style={{ fontSize: TYPO.smallSize, color: COLORS.textSecondary, marginTop: 4 }}>
+                {detail.profile.strategyId}@{detail.profile.strategyVersion} · 起点 {detail.profile.startDate}{' '}
+                · 基准 {detail.profile.benchmarkSymbol}
+                {detail.run ? ` · 最新 ${detail.run.endDate}` : ''}
+              </div>
+            </div>
+            {isAdmin && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: SPACING.gapBase, flexWrap: 'wrap' }}>
+                <label style={{ fontSize: TYPO.captionSize, color: COLORS.textSecondary }}>
+                  <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />{' '}
+                  强制重跑
+                </label>
+                <button
+                  type="button"
+                  style={{
+                    ...(triggering || detail.profile.status === 'running'
+                      ? { ...buttonStyle, ...buttonDisabledStyle }
+                      : buttonStyle),
+                  }}
+                  disabled={triggering || detail.profile.status === 'running'}
+                  onClick={() => void handleTrigger()}
+                >
+                  {triggering || detail.profile.status === 'running' ? '运行中…' : '立即运行'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {triggerMessage && (
+            <p
+              role={triggerMessage.type === 'error' ? 'alert' : 'status'}
+              style={triggerMessage.type === 'error' ? errorStyle : successStyle}
+            >
+              {triggerMessage.message}
+            </p>
+          )}
+          {detail.profile.status === 'failed' && (
+            <p style={errorStyle}>最近一次运行失败：{detail.profile.lastError ?? '未知错误'}</p>
+          )}
+          {stale && (
+            <p style={{ ...errorStyle, color: COLORS.textWarning }}>
+              结果截至 {detail.run?.endDate}，行情已更新至 {latestQuoteDate}，可手动重跑或等待 17:15
+              定时任务。
+            </p>
+          )}
+
+          {!detail.run ? (
+            <p style={{ color: COLORS.textSecondary, fontSize: TYPO.smallSize }}>尚无回测结果。</p>
+          ) : (
+            <>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(112px, 1fr))',
+                  gap: SPACING.gapBase,
+                  marginTop: SPACING.gapRelaxed,
+                }}
+              >
+                {metricCards.map((metric) => (
+                  <MetricCard
+                    key={metric.label}
+                    label={metric.label}
+                    value={metric.value}
+                    tone={metric.tone}
+                  />
+                ))}
+              </div>
+
+              <div style={{ marginTop: SPACING.gapLoose }}>
+                <div style={cardTitleStyle}>净值与回撤</div>
+                <PerformanceChart key={detail.run.runId} points={detail.equity} />
+              </div>
+
+              <div style={{ marginTop: SPACING.gapLoose }}>
+                <div style={cardTitleStyle}>周期收益（月度 / 年度）</div>
+                <PeriodReturns metrics={detail.metrics} />
+              </div>
+
+              <div style={{ marginTop: SPACING.gapLoose }}>
+                <div style={cardTitleStyle}>
+                  成交记录{detail.skipped.length > 0 ? `（跳过 ${detail.skipped.length} 条）` : ''}
+                </div>
+                <TradeTable rows={detail.trades} />
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
