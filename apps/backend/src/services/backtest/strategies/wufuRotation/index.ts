@@ -37,6 +37,7 @@ import {
   type TargetPosition,
   type TargetSet,
 } from '../../strategy/types.js';
+import { DEFAULT_TRADE_RULES, type TradeRules } from '../../execution/simulator.js';
 import { CANDIDATE_TOP_ROWS, buildCandidatePool, selectTargets } from './candidate.js';
 import {
   countValidVolumes,
@@ -89,6 +90,13 @@ export const WUFU_ROTATION_DEFAULTS: WufuRotationParams = {
   defensiveEtf: 'sh511880',
   expandLookback: false,
 };
+
+/** wufu-rotation 的执行层默认值（不影响 `DEFAULT_TRADE_RULES` 的其它调用方）。 */
+export const WUFU_ROTATION_DEFAULT_TRADE_RULES: Readonly<TradeRules> = Object.freeze({
+  ...DEFAULT_TRADE_RULES,
+  commissionRate: 0.00006,
+  slippageRate: 0.0015,
+});
 
 /** 参数 schema（沿用 `pluginEngine.ParamField`） */
 export const WUFU_ROTATION_PARAM_SCHEMA: ParamField[] = [

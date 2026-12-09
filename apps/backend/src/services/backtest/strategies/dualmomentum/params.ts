@@ -32,7 +32,7 @@ import type { MomentumCombo } from './l1/types.js';
 /** 执行层（成交/费用）默认值，DAS-3.1 §2.2。 */
 export const DEFAULT_COMMISSION_RATE = 0.00006;
 export const DEFAULT_MIN_COMMISSION = 5.0;
-export const DEFAULT_SLIPPAGE = 0.002;
+export const DEFAULT_SLIPPAGE = 0.001;
 export const DEFAULT_LOT_SIZE = 100;
 export const DEFAULT_ETF_EXEMPT_TAX = true;
 

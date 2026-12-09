@@ -106,7 +106,7 @@ npx tsx apps/backend/src/services/backtest/cli.ts run --strategy buy-and-hold `
 # ⑥ 确定性 run_id + 覆盖（模拟回测每日重跑用；同 id 旧结果会被替换）
 npx tsx apps/backend/src/services/backtest/cli.ts run --strategy wufu-rotation --universe dynamic `
   --start 2023-01-03 --end 2025-12-31 --cash 500000 `
-  --params '{"commissionRate":0.0001,"minCommission":5,"slippage":0.0002}' `
+  --params '{"commissionRate":0.00006,"minCommission":0.2,"slippageRate":0.0015}' `
   --run-id sim-wufu-rotation --replace-existing
 ```
 

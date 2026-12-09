@@ -26,6 +26,16 @@ describe('simulation_profile 种子', () => {
     expect(profiles[1].universeMode).toBe('fixed');
     expect(profiles[0].initialCash).toBe(500_000);
     expect(profiles[1].initialCash).toBe(500_000);
+    expect(profiles[0].params).toEqual({
+      commissionRate: 0.00006,
+      minCommission: 0.2,
+      slippageRate: 0.0015,
+    });
+    expect(profiles[1].params).toEqual({
+      commissionRate: 0.00006,
+      minCommission: 0.2,
+      slippageRate: 0.001,
+    });
   });
 
   it('重复 seed 幂等：不覆盖用户改动', () => {
