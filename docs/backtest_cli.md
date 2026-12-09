@@ -177,7 +177,7 @@ npx tsx apps/backend/src/services/backtest/cli.ts --as-of 2026-10-12 --pool dyna
 
 ## 6. 注意事项
 
-① **双动量 CLI 自定义区间 ≠ 官方基线**：`cli.ts run --strategy dualmomentum` 不传 `cashInterestRate`（引擎缺省 0，闲置现金不计息）且固定面板不自动装载防御债券 `sh511260`（dmSweep 经 `collectStrategyExtraSymbols` 补载）⇒ 区间/参数不同时 CLI 结果与 ADR-024 锚点（final=2189713.16 / cagr=10.57% / mdd=18.97% / trades=4680）不可直接互比。**基线复现只用 `dmSweep --check-baseline`。**
+① **双动量 CLI 自定义区间 ≠ 官方基线**：`cli.ts run --strategy dualmomentum` 不传 `cashInterestRate`（引擎缺省 0，闲置现金不计息）且固定面板不自动装载防御债券 `sh511260`（dmSweep 经 `collectStrategyExtraSymbols` 补载）⇒ 区间/参数不同时 CLI 结果与当前基线锚点（final=2921811.32 / cagr=14.65% / mdd=17.50% / trades=4619）不可直接互比。**基线复现只用 `dmSweep --check-baseline`。**
 
 ② **ADR-030（待裁决）**：双动量缺省实际跑 research 档 L1 路径，旁路 MA 硬条件等 6 条过滤；`hard`/`and` 传参被静默回落。裁决前不要把「显式传 hard」当有效对照。
 
