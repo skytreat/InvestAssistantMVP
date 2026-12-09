@@ -83,10 +83,7 @@ export function extractTradeRuleOverrides(
     src.slippageRate !== undefined && src.slippageRate !== null ? num('slippageRate') : num('slippage');
   if (slippage !== undefined) out.slippageRate = slippage;
   const lotSize = num('lotSize');
-  if (lotSize !== undefined) {
-    const lot = Math.max(1, Math.trunc(lotSize));
-    if (Math.trunc(lotSize) >= 1) out.lotSize = lot;
-  }
+  if (lotSize !== undefined && Math.trunc(lotSize) >= 1) out.lotSize = Math.trunc(lotSize);
   const stampDutyRate = num('stampDutyRate');
   if (stampDutyRate !== undefined) out.stampDutyRate = stampDutyRate;
   const transferFeeRate = num('transferFeeRate');
