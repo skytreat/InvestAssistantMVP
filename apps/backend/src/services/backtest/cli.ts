@@ -41,7 +41,7 @@ import { momentumRawWindow } from './strategies/wufuRotation/filters.js';
 import { createDualMomentumStrategy } from './strategies/dualmomentum/index.js';
 import { BENCHMARK_SYMBOL, POOL_ORDER } from './strategies/dualmomentum/l1/params.js';
 import {
-  DUALMOMENTUM_DEFAULT_RULES,
+  DUALMOMENTUM_DEFAULT_TRADE_RULES,
   dualMomentumLookback,
   resolveDualMomentumParams,
 } from './strategies/dualmomentum/params.js';
@@ -828,7 +828,7 @@ async function runCommand(argv: readonly string[]): Promise<void> {
           ? (() => {
               const overrides = extractTradeRuleOverrides(args.params);
               return {
-                ...DUALMOMENTUM_DEFAULT_RULES,
+                ...DUALMOMENTUM_DEFAULT_TRADE_RULES,
                 ...overrides,
                 ...(hasFlag('--stamp-duty-rate') ? { stampDutyRate: args.stampDutyRate } : {}),
                 ...(hasFlag('--transfer-fee-rate') ? { transferFeeRate: args.transferFeeRate } : {}),

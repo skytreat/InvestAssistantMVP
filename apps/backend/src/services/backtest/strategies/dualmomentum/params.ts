@@ -44,7 +44,7 @@ export const DEFAULT_ETF_EXEMPT_TAX = true;
  * 策略只从 `ctx.rules` 读摩擦；本常量是 CLI / sweep / 诊断在没给 `--params` 覆盖时的回落值。
  * `etfExemptTax=true` ⇒ 印花税 0。
  */
-export const DUALMOMENTUM_DEFAULT_RULES: TradeRules = {
+export const DUALMOMENTUM_DEFAULT_TRADE_RULES: TradeRules = {
   ...DEFAULT_TRADE_RULES,
   commissionRate: DEFAULT_COMMISSION_RATE,
   minCommission: DEFAULT_MIN_COMMISSION,

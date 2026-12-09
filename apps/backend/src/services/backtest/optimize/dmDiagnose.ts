@@ -50,7 +50,7 @@ import {
 import type { PriceBar, RejectReason } from '../strategies/dualmomentum/l1/types.js';
 import {
   dualMomentumLookback,
-  DUALMOMENTUM_DEFAULT_RULES,
+  DUALMOMENTUM_DEFAULT_TRADE_RULES,
   resolveDualMomentumParams,
   type DualMomentumParams,
 } from '../strategies/dualmomentum/params.js';
@@ -167,7 +167,7 @@ function runTrial(
     benchmarkSymbol: BENCHMARK_SYMBOL,
     suspension: { missingBar: true, zeroVolume: true },
     universeParams: { divisor: 20000, topN: 300 },
-    rules: DUALMOMENTUM_DEFAULT_RULES,
+    rules: DUALMOMENTUM_DEFAULT_TRADE_RULES,
     cashInterestRate: resolved.cashInterestRate,
   });
 }
