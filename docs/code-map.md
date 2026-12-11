@@ -1,16 +1,16 @@
 # code-map.md — 代码级依赖索引
 
 > **定位**：本文件是**代码级依赖索引**，补充 `docs/client/SDD.md` §1.2 的**系统级**架构图（进程 / 数据流 / 谁写哪个库）。
-> 本文件只回答「**哪个目录 import 了哪个目录**」，不复述任何架构与业务事实——架构以 `SDD.md` / `AGENTS.md` 为准，业务规则以需求文档为准。
-> 所有图由 import 实测生成：`node scripts/scan-imports.mjs`（2026-12-09 扫描）。代码大改后重跑并同步本文件。
+> 本文件只回答「**代码放在哪 / 哪个目录 import 了哪个目录**」，不复述任何架构与业务事实——架构以 `SDD.md` / `AGENTS.md` 为准，业务规则以需求文档为准。
+> 所有图由 import 实测生成：`node scripts/scan-imports.mjs`（2026-12-11 扫描）。代码大改后重跑并同步本文件。
 
 ## 0. Monorepo 拓扑（npm workspaces）
 
 ```mermaid
 graph LR
   C["packages/core（8 文件 · 零业务依赖）<br/>movingWeightedCost / RSI-MACD / kdj / bollinger / 插件契约"]
-  B["apps/backend（Fastify · 142 文件）"]
-  F["apps/frontend（React SPA · 94 文件）<br/>只发静态资源，不 import core"]
+  B["apps/backend（Fastify · 143 文件）"]
+  F["apps/frontend（React SPA · 95 文件）<br/>只发静态资源，不 import core"]
   TDX["tdx2db（Go 外部二进制）<br/>systemd timer 17:00"]
   B -->|import @invest/core| C
   F -.->|fetch /api/*（HTTP）| B
@@ -21,17 +21,17 @@ graph LR
 
 实测结论：**前端 0 处引用 `@invest/core`**（AGENTS.md 硬约束，扫描验证通过）；前后端仅经 HTTP 通信。
 
-## 1. 后端 `apps/backend/src`（142 文件）
+## 1. 后端 `apps/backend/src`（143 文件）
 
-文件分布：`services/` 103 · `routes/` 27 · `cli/` 4 · `config/` 3 · `lib/` 2 · `data/` 1 · `db/` 1 · `server.ts` 1
+文件分布：`services/` 104 · `routes/` 27 · `cli/` 4 · `config/` 3 · `lib/` 2 · `data/` 1 · `db/` 1 · `server.ts` 1
 
 ```mermaid
 graph TD
   subgraph BE["apps/backend/src"]
     server["server.ts<br/>入口 ≈ Program.cs"]
     routes["routes/（27）<br/>index.ts 注册全部路由"]
-    services["services/（103，枢纽）<br/>顶层 ~30 文件 + paper/ broker/ backtest/ patterns/ simulation/<br/>validator · pluginEngine · scheduler · backup · marketData ..."]
-    db["db/（1）duckdb.js<br/>DuckDB 只读访问 + 写哨兵 watcher"]
+    services["services/（104，枢纽）<br/>顶层 ~30 文件 + paper/ broker/ backtest/ patterns/ simulation/<br/>validator · pluginEngine · scheduler · backup · marketData ..."]
+    db["db/（1）duckdb.ts<br/>DuckDB 只读访问 + 写哨兵 watcher"]
     config["config/（3）<br/>ConfigStore（SQLite + DDL）"]
     lib["lib/（2）<br/>envelope.ts · errorMessages.ts"]
     data["data/（1）<br/>etf-name-overrides"]
@@ -49,10 +49,10 @@ graph TD
   routes -->|26| lib
   routes -->|25| services
   routes -->|19| config
-  routes -->|6| db
+  routes -->|7| db
   services -->|68（服务间互调）| services
   services -->|20| config
-  services -->|17| db
+  services -->|18| db
   services -->|2| data
   cli --> services
   cli --> config
@@ -67,18 +67,36 @@ graph TD
   services -->|读写| SQLITE
 ```
 
-**读法**：`services/` 是业务枢纽（占代码量 72%）。任何功能的典型链路是 `routes/xxx.ts → services/xxx.ts → db + config + core`；路由层自己很薄，几乎不做逻辑。
+**读法**：`services/` 是业务枢纽（占代码量约 73%）。任何功能的典型链路是 `routes/xxx.ts → services/xxx.ts → db + config + core`；路由层自己很薄，几乎不做逻辑。
 
-## 2. 前端 `apps/frontend/src`（94 文件）
+**目录职责速查**
 
-文件分布：`components/` 53 · `pages/` 19 · `indicators/` 9 · `api/` 4 · `store/` 2 · `theme/` 2 · `utils/` 2 · `App.tsx` · `main.tsx`
+| 路径 | 职责 | 典型内容 |
+|---|---|---|
+| `server.ts` | 进程入口（≈ Program.cs） | 注册 CORS / ConfigStore / DuckDB 写哨兵 / 路由 / cron |
+| `routes/` | HTTP 路由层（薄） | `index.ts` 统一注册；26 个业务路由，做参数校验 + 调 service + `lib/envelope` 包响应 |
+| `services/` | 业务逻辑层（枢纽，约 73%） | `validator.ts`(C1-C12) · `pluginEngine.ts` · `scheduler.ts` · `marketData.ts` · `signalService.ts` · `backup.ts` · `auth.ts` … |
+| `services/paper/` | 纸面交易 | 账户 / 持仓 / 成交 / 日结（11 文件） |
+| `services/broker/` | 券商账单导入与对账 | 10 文件 |
+| `services/backtest/` | 策略回测引擎 | 7 文件 |
+| `services/patterns/` | K 线形态识别 | 双底 / 头肩等（5 文件） |
+| `services/simulation/` | 模拟盘 profile 执行 | `runner.ts` |
+| `db/` | DuckDB 只读访问 | `duckdb.ts`：按需开关 + tdx2db 写哨兵轮询 |
+| `config/` | SQLite 连接与 DDL | `configStore.ts`（单例）· `comboSchema.ts` · `systemLogTypes.ts` |
+| `lib/` | 路由层公共件 | `envelope.ts`（响应包络）· `errorMessages.ts`（错误码文案） |
+| `cli/` | 手工运维脚本 | 资产分类同步 / 信号评级 / 形态扫描 / 信号重放 |
+| `data/` | 静态字典数据 | ETF 名称覆盖表 |
+
+## 2. 前端 `apps/frontend/src`（95 文件）
+
+文件分布：`components/` 53 · `pages/` 20 · `indicators/` 9 · `api/` 4 · `store/` 2 · `theme/` 2 · `utils/` 2 · `App.tsx` · `main.tsx`
 
 ```mermaid
 graph TD
   subgraph FE["apps/frontend/src"]
     main["main.tsx"]
     App["App.tsx<br/>路由 + 布局 + 主题"]
-    pages["pages/（19）"]
+    pages["pages/（20）"]
     components["components/（53）<br/>KlineChart（运行时动态加载 klinecharts）<br/>KlineMiniChart 手写 Canvas（klineCanvas.ts）"]
     indicators["indicators/（9）<br/>基于 fast-technical-indicators"]
     api["api/（4）axios 封装"]
@@ -111,6 +129,21 @@ graph TD
 ```
 
 **读法**：从 `main.tsx → App.tsx`（路由/布局）进入，再进 `pages/`。`theme/` 被引用最多（47 处，即设计 Token 消费方），不必深追。
+
+**目录职责速查**
+
+| 路径 | 职责 | 典型内容 |
+|---|---|---|
+| `main.tsx` | 入口 | 挂载 React + Router |
+| `App.tsx` | 根组件 | 路由表（页面懒加载）+ 全局布局 |
+| `pages/` | 路由级页面（20） | 一个 URL 一页；`paper/` 子目录 · `_shared.tsx` 公共片段 |
+| `components/` | 可复用组件 + 前端领域逻辑（53） | 交易/持仓（`TradeFormModal` · `PositionCard` · `positionDomain`）· K 线套件（`KlineChart` · `KlineMiniChart` · `klineCanvas`）· 信号 · Admin 面板 · 通用 UI · hooks（`useAssetNames` 等） |
+| `api/` | 后端访问层 | `client.ts`（axios）· `envelope.ts` · `errors.ts` · `errorMessages.ts` |
+| `store/` | 全局客户端状态（zustand） | `user.ts`（登录态）· `watch.ts`（自选） |
+| `indicators/` | 指标计算与图表适配 | `chartBars.ts` · `chartIndicators.ts`（klinecharts 自定义指标）· `kdj.ts` · `bollinger.ts` · `klineOverlays.ts` · `klinePatterns.ts` |
+| `theme/` | 设计 Token | `tokens.ts` · `styles.ts` |
+| `styles/` | 全局样式 | `global.css` |
+| `utils/` | 纯工具函数 | `jwt.ts` · `path.ts` |
 
 ## 3. `packages/core`（8 文件）
 
