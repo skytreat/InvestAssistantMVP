@@ -12,7 +12,10 @@
  */
 import type { BacktestResult } from '../engine.js';
 import { runBacktest } from '../engine.js';
-import { createWufuRotationStrategy } from '../strategies/wufuRotation/index.js';
+import {
+  createWufuRotationStrategy,
+  WUFU_ROTATION_DEFAULT_TRADE_RULES,
+} from '../strategies/wufuRotation/index.js';
 import type { BacktestStore } from '../store/backtestDb.js';
 import {
   WALK_FORWARD_FOLDS,
@@ -121,6 +124,7 @@ async function runTrial(
     initialCash,
     universeMode: 'dynamic',
     priceMode: 'open',
+    rules: WUFU_ROTATION_DEFAULT_TRADE_RULES,
     // 池子口径归 universe 层：只作审计元数据落 bt_run，不进策略 params
     universeParams: { divisor: bundle.divisor, topN: bundle.topN },
   });

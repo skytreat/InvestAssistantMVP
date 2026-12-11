@@ -27,6 +27,7 @@ import { createDualMomentumStrategy } from '../strategies/dualmomentum/index.js'
 import { BENCHMARK_SYMBOL, POOL_ORDER } from '../strategies/dualmomentum/l1/params.js';
 import {
   DUALMOMENTUM_DEFAULTS,
+  DUALMOMENTUM_DEFAULT_TRADE_RULES,
   resolveDualMomentumParams,
   type DualMomentumParams,
 } from '../strategies/dualmomentum/params.js';
@@ -223,14 +224,7 @@ function runTrial(data: BacktestData, params: DualMomentumParams, start = START,
     benchmarkSymbol: BENCHMARK_SYMBOL,
     suspension: { missingBar: true, zeroVolume: true },
     universeParams: { divisor: 20000, topN: 300 },
-    rules: {
-      commissionRate: params.commissionRate,
-      minCommission: params.minCommission,
-      slippageRate: params.slippage,
-      lotSize: params.lotSize,
-      stampDutyRate: params.etfExemptTax ? 0 : 0.001,
-      transferFeeRate: 0,
-    },
+    rules: DUALMOMENTUM_DEFAULT_TRADE_RULES,
     cashInterestRate: params.cashInterestRate,
   });
 }

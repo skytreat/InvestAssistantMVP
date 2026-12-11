@@ -31,11 +31,20 @@ import { loadUniverseProvider, type UniverseResolver } from './universe/provider
 import { loadUniversePanel, loadIndexBars } from './universe/dynamicPanel.js';
 import { runBacktest } from './engine.js';
 import { buyAndHoldStrategy } from './strategies/buyAndHold.js';
-import { createWufuRotationStrategy, resolveWufuRotationParams } from './strategies/wufuRotation/index.js';
+import {
+  createWufuRotationStrategy,
+  resolveWufuRotationParams,
+  WUFU_ROTATION_DEFAULT_TRADE_RULES,
+} from './strategies/wufuRotation/index.js';
+import { extractTradeRuleOverrides } from './execution/simulator.js';
 import { momentumRawWindow } from './strategies/wufuRotation/filters.js';
 import { createDualMomentumStrategy } from './strategies/dualmomentum/index.js';
 import { BENCHMARK_SYMBOL, POOL_ORDER } from './strategies/dualmomentum/l1/params.js';
-import { dualMomentumLookback, resolveDualMomentumParams } from './strategies/dualmomentum/params.js';
+import {
+  DUALMOMENTUM_DEFAULT_TRADE_RULES,
+  dualMomentumLookback,
+  resolveDualMomentumParams,
+} from './strategies/dualmomentum/params.js';
 import { computeAttribution, toAttributionRows } from './attribution/index.js';
 import { BacktestStore, resolveBacktestDbPath } from './store/backtestDb.js';
 import { loadCorporateActions } from './corporateActions.js';
@@ -781,6 +790,8 @@ async function runCommand(argv: readonly string[]): Promise<void> {
 
   const universe: UniverseResolver = (asOf) => provider.snapshotAt(asOf);
 
+  const hasFlag = (name: string) => argv.some((a) => a === name || a.startsWith(`${name}=`));
+
   const result = runBacktest(
     {
       calendar,
@@ -811,21 +822,32 @@ async function runCommand(argv: readonly string[]): Promise<void> {
       suspension: args.suspension,
       universeParams: { divisor: args.divisor, topN: args.topN },
       // D1（F4）：印花税（仅卖出）/ 过户费（双边）；缺省 0 ⇒ ETF 口径与旧结果一致
-      // dualmomentum：执行层费率取策略参数（DAS §2.2），避免「参数可调但成交不认」
+      // wufu-rotation / dualmomentum 统一：执行层默认规则 + `extractTradeRuleOverrides` 覆盖；CLI 显式 flag 仍优先
       rules:
         dmParams !== null
-          ? {
-              commissionRate: dmParams.commissionRate,
-              minCommission: dmParams.minCommission,
-              slippageRate: dmParams.slippage,
-              lotSize: dmParams.lotSize,
-              stampDutyRate: dmParams.etfExemptTax ? 0 : 0.001,
-              transferFeeRate: 0,
-            }
-          : {
-              stampDutyRate: args.stampDutyRate,
-              transferFeeRate: args.transferFeeRate,
-            },
+          ? (() => {
+              const overrides = extractTradeRuleOverrides(args.params);
+              return {
+                ...DUALMOMENTUM_DEFAULT_TRADE_RULES,
+                ...overrides,
+                ...(hasFlag('--stamp-duty-rate') ? { stampDutyRate: args.stampDutyRate } : {}),
+                ...(hasFlag('--transfer-fee-rate') ? { transferFeeRate: args.transferFeeRate } : {}),
+              };
+            })()
+          : args.strategy === 'wufu-rotation'
+            ? (() => {
+                const overrides = extractTradeRuleOverrides(args.params);
+                return {
+                  ...WUFU_ROTATION_DEFAULT_TRADE_RULES,
+                  ...overrides,
+                  ...(hasFlag('--stamp-duty-rate') ? { stampDutyRate: args.stampDutyRate } : {}),
+                  ...(hasFlag('--transfer-fee-rate') ? { transferFeeRate: args.transferFeeRate } : {}),
+                };
+              })()
+            : {
+                stampDutyRate: args.stampDutyRate,
+                transferFeeRate: args.transferFeeRate,
+              },
     },
   );
 

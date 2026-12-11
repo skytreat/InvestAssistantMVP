@@ -22,6 +22,7 @@ import {
   BENCHMARK_SYMBOL,
 } from '../../src/services/backtest/strategies/dualmomentum/l1/params.js';
 import { createDualMomentumStrategy } from '../../src/services/backtest/strategies/dualmomentum/index.js';
+import { DUALMOMENTUM_DEFAULT_TRADE_RULES } from '../../src/services/backtest/strategies/dualmomentum/params.js';
 import { loadFilledOrders } from '../../src/services/paper/decision.js';
 
 const DAYS: string[] = (() => {
@@ -224,6 +225,7 @@ describe('A1 喂 onFill 后状态重建（对照回测口径）', () => {
       execDate: lastDay,
       dayIndex: DAYS.length - 1,
       params,
+      rules: DUALMOMENTUM_DEFAULT_TRADE_RULES,
       signalBars: SIGNAL_BARS,
       indexBars: INDEX,
       universeView: universeViewOf(snapshot(lastDay)),
@@ -254,6 +256,7 @@ describe('A1 喂 onFill 后状态重建（对照回测口径）', () => {
       execDate: lastDay,
       dayIndex: DAYS.length - 1,
       params,
+      rules: DUALMOMENTUM_DEFAULT_TRADE_RULES,
       signalBars: SIGNAL_BARS,
       indexBars: INDEX,
       universeView: universeViewOf(snapshot(lastDay)),
@@ -295,6 +298,7 @@ describe('A1 喂 onFill 后状态重建（对照回测口径）', () => {
       execDate: lastDay,
       dayIndex: DAYS.length - 1,
       params,
+      rules: DUALMOMENTUM_DEFAULT_TRADE_RULES,
       signalBars: SIGNAL_BARS,
       indexBars: INDEX,
       universeView: universeViewOf(snapshot(lastDay)),
@@ -324,6 +328,7 @@ describe('A1 喂 onFill 后状态重建（对照回测口径）', () => {
       execDate: lastDay,
       dayIndex: DAYS.length - 1,
       params,
+      rules: DUALMOMENTUM_DEFAULT_TRADE_RULES,
       signalBars: SIGNAL_BARS,
       indexBars: INDEX,
       universeView: universeViewOf(snapshot(lastDay)),

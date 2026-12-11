@@ -44,6 +44,7 @@ import type {
 } from '../../src/services/backtest/strategy/types.js';
 import type { UniverseSnapshot } from '../../src/services/backtest/universe/pointInTime.js';
 import type { Bar } from '../../src/services/backtest/types.js';
+import { DEFAULT_TRADE_RULES } from '../../src/services/backtest/execution/simulator.js';
 
 // ─────────────────────────── golden 夹具类型 ───────────────────────────
 
@@ -172,6 +173,7 @@ function makeCtx(input: FakeCtxInput): StrategyContext {
     asOf,
     execDate: input.execDate ?? asOf,
     params: input.params ?? {},
+    rules: DEFAULT_TRADE_RULES,
     universe: {
       asOf,
       marketLiquidityPassCount: 0,

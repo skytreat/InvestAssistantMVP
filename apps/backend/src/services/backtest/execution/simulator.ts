@@ -59,6 +59,40 @@ export const DEFAULT_TRADE_RULES: Readonly<TradeRules> = Object.freeze({
   transferFeeRate: 0,
 });
 
+/**
+ * 从调用方参数中提取执行层费率覆盖（五福轮动等策略当前不声明费用参数，
+ * 但 CLI 的 `--params` 仍可承载它们；`dualmomentum` 走自己的 resolver，不用本函数）。
+ *
+ * 支持 `slippage` / `slippageRate` 两种键名（与 `dualmomentum` 的 `slippage` 对齐）。
+ */
+export function extractTradeRuleOverrides(
+  raw: Readonly<Record<string, unknown>> | undefined,
+): Partial<TradeRules> {
+  const src = raw ?? {};
+  const out: Partial<TradeRules> = {};
+  const num = (key: string): number | undefined => {
+    const value = src[key];
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+    return undefined;
+  };
+  const commissionRate = num('commissionRate');
+  if (commissionRate !== undefined) out.commissionRate = commissionRate;
+  const minCommission = num('minCommission');
+  if (minCommission !== undefined) out.minCommission = minCommission;
+  const slippage =
+    src.slippageRate !== undefined && src.slippageRate !== null ? num('slippageRate') : num('slippage');
+  if (slippage !== undefined) out.slippageRate = slippage;
+  const lotSize = num('lotSize');
+  if (lotSize !== undefined && Math.trunc(lotSize) >= 1) out.lotSize = Math.trunc(lotSize);
+  const stampDutyRate = num('stampDutyRate');
+  if (stampDutyRate !== undefined) out.stampDutyRate = stampDutyRate;
+  const transferFeeRate = num('transferFeeRate');
+  if (transferFeeRate !== undefined) out.transferFeeRate = transferFeeRate;
+  if (src.etfExemptTax === true && out.stampDutyRate === undefined) out.stampDutyRate = 0;
+  if (src.etfExemptTax === false && out.stampDutyRate === undefined) out.stampDutyRate = 0.001;
+  return out;
+}
+
 /** 模拟器需要的 bar（成交轨 bfq，含 preclose 用于涨跌停判定） */
 export interface ExecutionBar {
   open: number;

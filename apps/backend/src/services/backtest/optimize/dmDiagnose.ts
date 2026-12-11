@@ -50,6 +50,7 @@ import {
 import type { PriceBar, RejectReason } from '../strategies/dualmomentum/l1/types.js';
 import {
   dualMomentumLookback,
+  DUALMOMENTUM_DEFAULT_TRADE_RULES,
   resolveDualMomentumParams,
   type DualMomentumParams,
 } from '../strategies/dualmomentum/params.js';
@@ -70,9 +71,10 @@ const OUT_DIR = path.resolve('data/dm-diagnose');
  *   - ADR-022（跑赢档 + vol(0.12)）：`final=2363029.30 / 4657 笔`
  *   - ADR-024（+ 基准破位切防御 th=-0.5 + 债券）：`final=2189713.16 / 4680 笔`
  *   - ADR-032（+ 缺省补 3 类数据质量：冷却/停牌/涨跌停）：`final=2290201.17 / 4617 笔`
+ *   - 费率口径统一（滑点缺省 0.002 → 0.001）：`final=2921811.32 / 4619 笔`（`dmSweep --check-baseline` 实测）
  * 改任一默认参数都必须同步改这里。
  */
-const BASELINE = { finalEquity: 2_290_201.17, trades: 4617 };
+const BASELINE = { finalEquity: 2_921_811.32, trades: 4619 };
 
 type Layer = 'dailyChange' | 'ma' | 'wsmRange' | 'rsrsRange' | 'benchmark';
 type Disabled = ReadonlySet<Layer>;
@@ -166,14 +168,7 @@ function runTrial(
     benchmarkSymbol: BENCHMARK_SYMBOL,
     suspension: { missingBar: true, zeroVolume: true },
     universeParams: { divisor: 20000, topN: 300 },
-    rules: {
-      commissionRate: resolved.commissionRate,
-      minCommission: resolved.minCommission,
-      slippageRate: resolved.slippage,
-      lotSize: resolved.lotSize,
-      stampDutyRate: resolved.etfExemptTax ? 0 : 0.001,
-      transferFeeRate: 0,
-    },
+    rules: DUALMOMENTUM_DEFAULT_TRADE_RULES,
     cashInterestRate: resolved.cashInterestRate,
   });
 }

@@ -295,6 +295,7 @@ export function makeContext(args: {
   execDate: string;
   dayIndex: number;
   params: Readonly<Record<string, unknown>>;
+  rules: TradeRules;
   signalBars: ReadonlyMap<string, readonly Bar[]>;
   indexBars: ReadonlyMap<string, readonly Bar[]>;
   universeView: UniverseView;
@@ -334,6 +335,7 @@ export function makeContext(args: {
     asOf: args.asOf,
     execDate: args.execDate,
     params: args.params,
+    rules: args.rules,
     universe: args.universeView,
     dayIndex: args.dayIndex,
     series: seriesOf,
@@ -519,6 +521,7 @@ export function stepBacktestDay(state: BacktestRunState, args: StepBacktestDayAr
       execDate,
       dayIndex: args.dayIndex,
       params: state.params,
+      rules: state.rules,
       signalBars: data.signalBars,
       indexBars: data.indexBars ?? new Map(),
       universeView: universeViewOf(snapshot),

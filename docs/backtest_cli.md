@@ -56,8 +56,8 @@ npx tsx apps/backend/src/services/backtest/cli.ts run --start <YYYY-MM-DD> --end
 | `--benchmark` | `sh510300` | 基准；**dualmomentum 未显式传时自动用 `sh000300`**（市场过滤与超额基准，DAS §2.1） |
 | `--divisor` | `20000` | 时点池流动性除数 |
 | `--top-n` | `300` | 时点池规模 |
-| `--params` | `{}` | 策略参数 JSON 覆盖（wufu / dualmomentum；字段以策略 `paramSchema` 为准）。⚠️ dualmomentum 的 `benchmarkGateMode`/`scoreMode` 传 `hard`/`and` 会被静默回落 `soft`/`scored`（ADR-030，待裁决） |
-| `--stamp-duty-rate` | `0` | 印花税率（仅卖出，0~0.1）；**dualmomentum 忽略此参**（费率取策略参数） |
+| `--params` | `{}` | 策略参数 JSON 覆盖（wufu / dualmomentum；字段以策略 `paramSchema` 为准）。⚠️ dualmomentum 的 `benchmarkGateMode`/`scoreMode` 传 `hard`/`and` 会被静默回落 `soft`/`scored`（ADR-030，待裁决）。`wufu-rotation` 与 `dualmomentum` 均支持执行层费用字段 `commissionRate / minCommission / slippageRate（兼容 slippage）/ lotSize / stampDutyRate / transferFeeRate / etfExemptTax`；统一走 `extractTradeRuleOverrides`，`slippageRate` 优先于 `slippage`。 |
+| `--stamp-duty-rate` | `0` | 印花税率（仅卖出，0~0.1）；`wufu-rotation` / `dualmomentum` 可用 `--params.stampDutyRate` 覆盖，也可显式传本 flag（显式 flag 优先于 params） |
 | `--transfer-fee-rate` | `0` | 过户费率（双边，0~0.1）；同上 |
 | `--no-missing-bar` | 缺省生效 | 缺省把「缺 bar」当停牌跳过；加此参关闭该处理 |
 | `--no-zero-volume` | 缺省生效 | 缺省把「零成交」当停牌跳过；加此参关闭该处理 |
@@ -105,7 +105,8 @@ npx tsx apps/backend/src/services/backtest/cli.ts run --strategy buy-and-hold `
 
 # ⑥ 确定性 run_id + 覆盖（模拟回测每日重跑用；同 id 旧结果会被替换）
 npx tsx apps/backend/src/services/backtest/cli.ts run --strategy wufu-rotation --universe dynamic `
-  --start 2023-01-03 --end 2025-12-31 --cash 100000 `
+  --start 2023-01-03 --end 2025-12-31 --cash 500000 `
+  --params '{"commissionRate":0.00006,"minCommission":0.2,"slippageRate":0.0015}' `
   --run-id sim-wufu-rotation --replace-existing
 ```
 
@@ -176,7 +177,7 @@ npx tsx apps/backend/src/services/backtest/cli.ts --as-of 2026-10-12 --pool dyna
 
 ## 6. 注意事项
 
-① **双动量 CLI 自定义区间 ≠ 官方基线**：`cli.ts run --strategy dualmomentum` 不传 `cashInterestRate`（引擎缺省 0，闲置现金不计息）且固定面板不自动装载防御债券 `sh511260`（dmSweep 经 `collectStrategyExtraSymbols` 补载）⇒ 区间/参数不同时 CLI 结果与 ADR-024 锚点（final=2189713.16 / cagr=10.57% / mdd=18.97% / trades=4680）不可直接互比。**基线复现只用 `dmSweep --check-baseline`。**
+① **双动量 CLI 自定义区间 ≠ 官方基线**：`cli.ts run --strategy dualmomentum` 不传 `cashInterestRate`（引擎缺省 0，闲置现金不计息）且固定面板不自动装载防御债券 `sh511260`（dmSweep 经 `collectStrategyExtraSymbols` 补载）⇒ 区间/参数不同时 CLI 结果与当前基线锚点（final=2921811.32 / cagr=14.65% / mdd=17.50% / trades=4619）不可直接互比。**基线复现只用 `dmSweep --check-baseline`。**
 
 ② **ADR-030（待裁决）**：双动量缺省实际跑 research 档 L1 路径，旁路 MA 硬条件等 6 条过滤；`hard`/`and` 传参被静默回落。裁决前不要把「显式传 hard」当有效对照。
 

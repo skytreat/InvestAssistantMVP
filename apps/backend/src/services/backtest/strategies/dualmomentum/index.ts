@@ -581,8 +581,9 @@ function createDualMomentumStrategy(): ReturnType<typeof defineStrategy> {
         if (!pos) return sum;
         const price = pos.marketValue / pos.qty;
         const gross = pos.qty * price;
-        const fee = Math.max(gross * p.commissionRate, p.minCommission);
-        return sum + gross * (1 - p.slippage) - fee;
+        // 摩擦统一从执行层 `ctx.rules` 读（不再由策略 params 复制一份费率）
+        const fee = Math.max(gross * ctx.rules.commissionRate, ctx.rules.minCommission);
+        return sum + gross * (1 - ctx.rules.slippageRate) - fee;
       }, 0);
       const cashAfterSells = ctx.cash + sellProceeds;
 
