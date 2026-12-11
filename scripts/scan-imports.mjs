@@ -4,13 +4,15 @@
 // 口径：
 // - 只扫源码：跳过 node_modules / dist / tests（dist 为构建产物，tests 不计入代码地图）；
 //   *.d.ts 按 `.ts` 后缀计入。
-// - `import type` / `export type` 以及类型位置的 `import('x')`（`typeof import` /
-//   泛型内）单独标注，不混入 runtime 结论；内联 `import { type X, y }` 计为 runtime。
+// - 用 TypeScript AST 解析 import（非正则），`import type` / `export type` /
+//   `typeof import('x')` 等类型位置的动态 import 精确标记为 type-only，与 runtime 分列；
+//   内联 `import { type X, y }` 计为 runtime。
 //
 // 用法：node scripts/scan-imports.mjs [repoRoot]
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const ROOT = process.argv[2]
   ? path.resolve(process.argv[2])
@@ -26,26 +28,47 @@ function walk(dir, out = []) {
   return out;
 }
 
-function parseImports(content) {
-  // 纯类型 import/export 的区间：用于把其 `from 'x'` 标记为 typeOnly
-  const typeRanges = [];
-  const typeRe = /(?:import|export)\s+type\s+[^;]+?\s+from\s*['"][^'"]+['"]/g;
-  let t;
-  while ((t = typeRe.exec(content))) typeRanges.push([t.index, t.index + t[0].length]);
-
+function parseImports(fileName, content) {
+  const sf = ts.createSourceFile(fileName, content, ts.ScriptTarget.Latest, true);
   const out = [];
-  const re =
-    /from\s+['"]([^'"]+)['"]|import\s+['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|import\(\s*['"]([^'"]+)['"]\s*\)/g;
-  let m;
-  while ((m = re.exec(content))) {
-    const src = m[1] || m[2] || m[3] || m[4];
-    if (!src) continue;
-    const inTypeRange = typeRanges.some(([s, e]) => m.index >= s && m.index < e);
-    // 类型位置的动态 import：typeof import('x') / DeepPartial<import('x').T> / : import('x').T
-    const prefix = content.slice(Math.max(0, m.index - 24), m.index);
-    const typePositionImport = m[4] !== undefined && /(?:typeof|:|\<|extends)\s*$/.test(prefix);
-    out.push({ src, typeOnly: inTypeRange || typePositionImport });
-  }
+
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      const spec = node.moduleSpecifier;
+      if (spec && ts.isStringLiteral(spec)) {
+        const typeOnly = ts.isImportDeclaration(node)
+          ? node.importClause?.isTypeOnly === true
+          : node.isTypeOnly === true;
+        out.push({ src: spec.text, typeOnly });
+      }
+    } else if (ts.isImportEqualsDeclaration(node)) {
+      const ref = node.moduleReference;
+      if (ts.isExternalModuleReference(ref) && ref.expression && ts.isStringLiteralLike(ref.expression)) {
+        out.push({ src: ref.expression.text, typeOnly: node.isTypeOnly === true });
+      }
+    } else if (ts.isImportTypeNode(node)) {
+      // `typeof import('x')` / `DeepPartial<import('x').T>`：纯类型位置
+      const arg = node.argument;
+      if (ts.isLiteralTypeNode(arg) && ts.isStringLiteralLike(arg.literal)) {
+        out.push({ src: arg.literal.text, typeOnly: true });
+      }
+    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      // 运行时动态 import()
+      const arg = node.arguments[0];
+      if (arg && ts.isStringLiteralLike(arg)) out.push({ src: arg.text, typeOnly: false });
+    } else if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'require'
+    ) {
+      // CJS require()（src 中当前无使用，保留兼容）
+      const arg = node.arguments[0];
+      if (arg && ts.isStringLiteralLike(arg)) out.push({ src: arg.text, typeOnly: false });
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sf);
   return out;
 }
 
@@ -63,7 +86,7 @@ function analyze(label, srcDir) {
   for (const f of files) {
     const myTop = path.relative(srcDir, f).split(path.sep)[0];
     const content = fs.readFileSync(f, 'utf8');
-    for (const { src, typeOnly } of parseImports(content)) {
+    for (const { src, typeOnly } of parseImports(f, content)) {
       if (src.startsWith('.')) {
         const target = path.relative(srcDir, path.resolve(path.dirname(f), src));
         if (target.startsWith('..') || path.isAbsolute(target)) continue;
