@@ -123,7 +123,7 @@ graph TD
   components -->|5| indicators
   components -->|4| store
   indicators --> theme
-  api <-->|1+1（多为类型引用）| store
+  api <-->|1+1（runtime 环）| store
   FE --> extFE
   api ==>|axios /api/*| BEAPI
 ```
@@ -169,6 +169,7 @@ src/indicators/          adapters · kdj · bollinger（基于 fast-technical-in
 - **调度器不是两套**：`@fastify/schedule`（server.ts 注册）与 `toad-scheduler`（services/scheduler.ts）是**上下层关系**——toad-scheduler 是 @fastify/schedule 的底层实现，scheduler.ts 直接用其 `CronJob + AsyncTask` 注册 4 段 cron（见该文件头 T21 注释）。
 - **klinecharts 是运行时依赖，但按需加载**：`KlineChart.tsx` 在 React.lazy 的 K 线页 chunk 内用 `await import('klinecharts')` 动态加载（首屏不下载；`import type` 仅取类型）。库**只负责渲染**（蜡烛 / 十字光标 / 缩放 / overlay），指标值由前端算好经自定义 `calc` 灌入，避免与 core 双口径（DEC-11 推翻 U21 旧决策，SDD §2.5）。
 - **手写 Canvas 只剩小图场景**：`KlineMiniChart`（持仓详情 Modal，T67）用 `klineCanvas.ts` 手绘，**故意不接 klinecharts**：避免把图表库拉进非 K 线页 chunk，并避免 components → pages 反向依赖（D-8 裁决 / T66 首屏不变量）。
-- **`api/` ↔ `store/` 互引**（各 1 处，多为类型）：小环，改动时留意。
+- **`api/` ↔ `store/` 是真实 runtime 环**：`api/client.ts` 读 `store/user`（取登录 token），`store/watch.ts` 调 `api/*`。改动任一侧时注意影响面。
 - **`routes/ → lib/` 26 处**：`envelope.ts`（响应包络）与 `errorMessages.ts`（业务错误码文案）是路由层公共件。
+- **扫描口径**：只扫三个 `src`（跳过 `tests/`、`dist/` 等构建产物；`*.d.ts` 计入）；`import type` / `export type` / 类型位置的 `import('x')` 单独标注（脚本输出 runtime 与 type-only 分列），边上的数字为 import 该目录的文件数（含 type-only）。「前端 0 处引用 `@invest/core`」为**源码级**结论。
 - **import 带 `.js` 后缀**是 ESM 约定（TS 编译期解析到 `.ts`），照写即可。
