@@ -3,6 +3,7 @@
 > **定位**：本文件是**代码级依赖索引**，补充 `docs/client/SDD.md` §1.2 的**系统级**架构图（进程 / 数据流 / 谁写哪个库）。
 > 本文件只回答「**代码放在哪 / 哪个目录 import 了哪个目录**」，不复述任何架构与业务事实——架构以 `SDD.md` / `AGENTS.md` 为准，业务规则以需求文档为准。
 > 所有图由 import 实测生成：`node scripts/scan-imports.mjs`（2026-12-11 扫描）。代码大改后重跑并同步本文件。
+> §4-§6 面向 C#/.NET 背景读者：概念映射 / 阅读顺序 / 实操技巧，结论均来自本仓实测。
 
 ## 0. Monorepo 拓扑（npm workspaces）
 
@@ -157,14 +158,57 @@ src/indicators/          adapters · kdj · bollinger（基于 fast-technical-in
 - 零业务依赖；ESM + CJS 双格式输出。后端走 gitignored 的 `packages/core/dist`（CJS）。
 - **改 core 后必须 `npm run build -w @invest/core`**，否则后端 `tsc` 类型不传导（AGENTS.md 记录的类型盲区）。
 
-## 4. 阅读顺序建议（C# 背景）
+## 4. C#/.NET → TS + Node 概念映射
 
-1. `packages/core/src`（纯算法、零框架）→ 建立信心
-2. `apps/backend/src/server.ts`（≈ Program.cs）→ `routes/health.ts`（最小链路：路由 → 服务 → DB）
-3. `services/`：跟一条路由的调用链（如 `routes/signal.ts` → `services/signalService.ts`）
-4. 前端：`main.tsx` → `App.tsx` → `pages/`
+> 面向 C# 背景：语法大部分可直接迁移，先建立映射，再注意 4 个关键差异。
 
-## 5. 备注（实测发现，非规格）
+| C#/.NET | 本项目（TypeScript + Node） |
+|---|---|
+| `.sln` + `.csproj` | 根 `package.json` + 各 workspace 的 `package.json`（npm ≈ NuGet） |
+| .NET Runtime | Node.js 22+（systemd 管理普通进程，无 IIS / Kestrel） |
+| `class` / `interface` / 泛型 | 同名概念，语法几乎一致（含 `public/private`、`readonly`） |
+| `async/await`、`Task<T>` | `async/await`、`Promise<T>`（无 `CancellationToken`） |
+| 可空引用类型 `string?` | `string \| null` 或可选属性 `?`（仅编译期检查） |
+| LINQ `Where/Select/Sum` | `.filter()/.map()/.reduce()` |
+| `enum` | TS `enum` 或 `as const` 对象；项目里多用联合类型 |
+| `namespace` / `using` | `import` / `export`，**一个文件即一个模块** |
+| `Environment.GetEnvironmentVariable` | `process.env.XXX` |
+| ASP.NET Core Minimal API | Fastify：`server.get('/api/x', handler)`（路由插件 ≈ middleware） |
+| ADO.NET / Microsoft.Data.Sqlite | better-sqlite3：**同步 API** + `prepare().get/all/run()` |
+| xUnit / NUnit | Vitest：`describe/it/expect`（≈ `[Fact]` / `Assert`） |
+| WPF / Blazor | React + Vite（SPA 只发静态资源，与后端仅走 HTTP） |
+| 内置 DI 容器 | 无 DI：手写单例 / 工厂 + `server.ts` 显式初始化（如 `ConfigStore` 单例） |
+
+**4 个关键差异（最容易踩）**
+
+1. **结构化类型**：TS 看「形状」不看类型名，形状一致即可互赋；`as` 只是编译期断言，不改变运行时行为。
+2. **类型擦除**：interface / type 在运行时不存在，不能用于 `is` 判断或反射；需要运行时校验时写类型守卫函数。
+3. **没有值类型**：数字统一 `number`（无 `int/long/decimal`），金额精度按既有算法口径处理。
+4. **ESM 相对导入带 `.js` 后缀**：如 `import { ok } from '../lib/envelope.js'`，TS 编译期解析到 `envelope.ts`，照写即可（后端源码实测）。
+
+## 5. 阅读顺序建议（C# 背景）
+
+1. `packages/core/src`（纯算法、零框架，≈ 一个独立类库）——先读 `movingWeightedCost.ts` + `tests/fixtures/golden/`（移动加权成本 / RSI / MACD 逐位断言），建立信心。
+2. 后端入口 `server.ts`（≈ Program.cs）→ `routes/health.ts`（最小链路：路由 → 服务 → DB）。
+3. 跟一条真实调用链：`routes/signal.ts` → `services/signalService.ts` → `db/duckdb.ts` / `config/configStore.ts`；再横向看 `services/validator.ts`（C1-C12）与 `services/pluginEngine.ts`。
+4. 前端：`main.tsx` → `App.tsx`（路由表 + 懒加载）→ 任选一页 `pages/` → 其调用的 `api/` 封装 → 回到后端对应路由。
+5. 测试当规格读：`tests/unit/` 覆盖各 service（文件名多为功能 / 任务号），先看测试再读实现。
+6. 需要系统级视图时回 `docs/client/SDD.md` §1.2；硬约束看 `AGENTS.md`。
+
+## 6. 实操技巧
+
+| 场景 | 做法 |
+|---|---|
+| 读不懂某个值从哪来 | VS Code 悬停看推断类型，`F12` 跳定义，全仓搜索 |
+| 改完验证 | 只跑改动文件：`npx vitest run <file> --config apps/backend/vitest.config.ts`（前端换成 `apps/frontend/vitest.config.ts`）；全量回归交给 CI |
+| 类型检查 | `npm run typecheck`；**改 core 后先 `npm run build -w @invest/core`**（后端 tsc 走 gitignored 的 dist） |
+| 起后端调试 | `npm run dev`（默认 127.0.0.1:8080）；用隔离库 `SQLITE_DB_PATH=<临时路径>`；收尾按 AGENTS.md 四步杀进程树 |
+| SQLite | better-sqlite3 是同步 API（不用 `await`）；语句一律 prepared（`?` 参数），禁止拼接 SQL |
+| DuckDB | 只读、按需开关，禁止写入；批量取价用一次 `IN (...)`，禁止逐标的循环 |
+| 前后端共享代码？ | 不共享：只走 HTTP + 契约；算法一致性靠 golden / 契约测试 |
+| 看最新依赖方向 | 重跑 `node scripts/scan-imports.mjs`，同步本文件 |
+
+## 7. 备注（实测发现，非规格）
 
 - **调度器不是两套**：`@fastify/schedule`（server.ts 注册）与 `toad-scheduler`（services/scheduler.ts）是**上下层关系**——toad-scheduler 是 @fastify/schedule 的底层实现，scheduler.ts 直接用其 `CronJob + AsyncTask` 注册 4 段 cron（见该文件头 T21 注释）。
 - **klinecharts 是运行时依赖，但按需加载**：`KlineChart.tsx` 在 React.lazy 的 K 线页 chunk 内用 `await import('klinecharts')` 动态加载（首屏不下载；`import type` 仅取类型）。库**只负责渲染**（蜡烛 / 十字光标 / 缩放 / overlay），指标值由前端算好经自定义 `calc` 灌入，避免与 core 双口径（DEC-11 推翻 U21 旧决策，SDD §2.5）。
@@ -172,4 +216,3 @@ src/indicators/          adapters · kdj · bollinger（基于 fast-technical-in
 - **`api/` ↔ `store/` 是真实 runtime 环**：`api/client.ts` 读 `store/user`（取登录 token），`store/watch.ts` 调 `api/*`。改动任一侧时注意影响面。
 - **`routes/ → lib/` 26 处**：`envelope.ts`（响应包络）与 `errorMessages.ts`（业务错误码文案）是路由层公共件。
 - **扫描口径**：只扫三个 `src`（跳过 `tests/`、`dist/` 等构建产物；`*.d.ts` 计入）；import 由 **TypeScript AST** 解析（注释 / 字符串里的 import 不计），`import type` / `export type` / `typeof import('x')` 等类型位置单独标注（脚本输出 runtime 与 type-only 分列），边上的数字为 import 该目录的文件数（含 type-only）。「前端 0 处引用 `@invest/core`」为**源码级**结论。
-- **import 带 `.js` 后缀**是 ESM 约定（TS 编译期解析到 `.ts`），照写即可。
