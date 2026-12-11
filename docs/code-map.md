@@ -1,0 +1,141 @@
+# code-map.md — 代码级依赖索引
+
+> **定位**：本文件是**代码级依赖索引**，补充 `docs/client/SDD.md` §1.2 的**系统级**架构图（进程 / 数据流 / 谁写哪个库）。
+> 本文件只回答「**哪个目录 import 了哪个目录**」，不复述任何架构与业务事实——架构以 `SDD.md` / `AGENTS.md` 为准，业务规则以需求文档为准。
+> 所有图由 import 实测生成：`node scripts/scan-imports.mjs`（2026-12-09 扫描）。代码大改后重跑并同步本文件。
+
+## 0. Monorepo 拓扑（npm workspaces）
+
+```mermaid
+graph LR
+  C["packages/core（8 文件 · 零业务依赖）<br/>movingWeightedCost / RSI-MACD / kdj / bollinger / 插件契约"]
+  B["apps/backend（Fastify · 142 文件）"]
+  F["apps/frontend（React SPA · 94 文件）<br/>只发静态资源，不 import core"]
+  TDX["tdx2db（Go 外部二进制）<br/>systemd timer 17:00"]
+  B -->|import @invest/core| C
+  F -.->|fetch /api/*（HTTP）| B
+  TDX -->|写入| D[("DuckDB 行情层")]
+  B -->|只读 · 批量 IN 查询| D
+  B -->|读写（WAL）| S[("SQLite 业务层")]
+```
+
+实测结论：**前端 0 处引用 `@invest/core`**（AGENTS.md 硬约束，扫描验证通过）；前后端仅经 HTTP 通信。
+
+## 1. 后端 `apps/backend/src`（142 文件）
+
+文件分布：`services/` 103 · `routes/` 27 · `cli/` 4 · `config/` 3 · `lib/` 2 · `data/` 1 · `db/` 1 · `server.ts` 1
+
+```mermaid
+graph TD
+  subgraph BE["apps/backend/src"]
+    server["server.ts<br/>入口 ≈ Program.cs"]
+    routes["routes/（27）<br/>index.ts 注册全部路由"]
+    services["services/（103，枢纽）<br/>顶层 ~30 文件 + paper/ broker/ backtest/ patterns/ simulation/<br/>validator · pluginEngine · scheduler · backup · marketData ..."]
+    db["db/（1）duckdb.js<br/>DuckDB 只读访问 + 写哨兵 watcher"]
+    config["config/（3）<br/>ConfigStore（SQLite + DDL）"]
+    lib["lib/（2）<br/>envelope.ts · errorMessages.ts"]
+    data["data/（1）<br/>etf-name-overrides"]
+    cli["cli/（4）CLI 工具"]
+  end
+  core["packages/core<br/>纯算法 + 插件契约"]
+  ext["npm：fastify · @fastify/cors · @fastify/schedule<br/>better-sqlite3 · @duckdb/node-api<br/>bcryptjs · pinyin-pro · toad-scheduler · node:*"]
+  DUCK[("DuckDB 行情层（只读）")]
+  SQLITE[("SQLite 业务层（WAL）")]
+
+  server --> routes
+  server -->|init| config
+  server -->|init| db
+  server -->|registerCronJobs| services
+  routes -->|26| lib
+  routes -->|25| services
+  routes -->|19| config
+  routes -->|6| db
+  services -->|68（服务间互调）| services
+  services -->|20| config
+  services -->|17| db
+  services -->|2| data
+  cli --> services
+  cli --> config
+  cli --> db
+
+  routes -.->|算法/类型复用| core
+  services -.-> core
+  cli -.-> core
+  BE --> ext
+  db -->|IN 批量查询| DUCK
+  config -->|读写| SQLITE
+  services -->|读写| SQLITE
+```
+
+**读法**：`services/` 是业务枢纽（占代码量 72%）。任何功能的典型链路是 `routes/xxx.ts → services/xxx.ts → db + config + core`；路由层自己很薄，几乎不做逻辑。
+
+## 2. 前端 `apps/frontend/src`（94 文件）
+
+文件分布：`components/` 53 · `pages/` 19 · `indicators/` 9 · `api/` 4 · `store/` 2 · `theme/` 2 · `utils/` 2 · `App.tsx` · `main.tsx`
+
+```mermaid
+graph TD
+  subgraph FE["apps/frontend/src"]
+    main["main.tsx"]
+    App["App.tsx<br/>路由 + 布局 + 主题"]
+    pages["pages/（19）"]
+    components["components/（53）<br/>KlineChart（运行时动态加载 klinecharts）<br/>KlineMiniChart 手写 Canvas（klineCanvas.ts）"]
+    indicators["indicators/（9）<br/>基于 fast-technical-indicators"]
+    api["api/（4）axios 封装"]
+    store["store/（2）zustand"]
+    theme["theme/（2）设计 Token"]
+    utils["utils/（2）"]
+  end
+  extFE["npm：react · react-dom · react-router-dom<br/>zustand · axios · fast-technical-indicators<br/>klinecharts（K 线页动态 import，独立 chunk）"]
+  BEAPI["后端 routes/（Fastify）"]
+
+  main --> App
+  App --> pages
+  App --> components
+  App -->|init| store
+  App --> theme
+  App --> api
+  pages -->|16| api
+  pages -->|16| components
+  pages -->|19| theme
+  pages -->|5| store
+  pages -->|2| indicators
+  components -->|47| theme
+  components -->|18| api
+  components -->|5| indicators
+  components -->|4| store
+  indicators --> theme
+  api <-->|1+1（多为类型引用）| store
+  FE --> extFE
+  api ==>|axios /api/*| BEAPI
+```
+
+**读法**：从 `main.tsx → App.tsx`（路由/布局）进入，再进 `pages/`。`theme/` 被引用最多（47 处，即设计 Token 消费方），不必深追。
+
+## 3. `packages/core`（8 文件）
+
+```
+src/index.ts             重导出全部公共 API（≈ 程序集的公共门面）
+src/movingWeightedCost.ts  移动加权成本（golden 数据集逐位断言）
+src/plugin.ts            插件接口契约（StrategyPlugin / ParamField 等）
+src/indicators/          adapters · kdj · bollinger（基于 fast-technical-indicators）
+```
+
+- 零业务依赖；ESM + CJS 双格式输出。后端走 gitignored 的 `packages/core/dist`（CJS）。
+- **改 core 后必须 `npm run build -w @invest/core`**，否则后端 `tsc` 类型不传导（AGENTS.md 记录的类型盲区）。
+
+## 4. 阅读顺序建议（C# 背景）
+
+1. `packages/core/src`（纯算法、零框架）→ 建立信心
+2. `apps/backend/src/server.ts`（≈ Program.cs）→ `routes/health.ts`（最小链路：路由 → 服务 → DB）
+3. `services/`：跟一条路由的调用链（如 `routes/signal.ts` → `services/signalService.ts`）
+4. 前端：`main.tsx` → `App.tsx` → `pages/`
+
+## 5. 备注（实测发现，非规格）
+
+- **调度器不是两套**：`@fastify/schedule`（server.ts 注册）与 `toad-scheduler`（services/scheduler.ts）是**上下层关系**——toad-scheduler 是 @fastify/schedule 的底层实现，scheduler.ts 直接用其 `CronJob + AsyncTask` 注册 4 段 cron（见该文件头 T21 注释）。
+- **klinecharts 是运行时依赖，但按需加载**：`KlineChart.tsx` 在 React.lazy 的 K 线页 chunk 内用 `await import('klinecharts')` 动态加载（首屏不下载；`import type` 仅取类型）。库**只负责渲染**（蜡烛 / 十字光标 / 缩放 / overlay），指标值由前端算好经自定义 `calc` 灌入，避免与 core 双口径（DEC-11 推翻 U21 旧决策，SDD §2.5）。
+- **手写 Canvas 只剩小图场景**：`KlineMiniChart`（持仓详情 Modal，T67）用 `klineCanvas.ts` 手绘，**故意不接 klinecharts**：避免把图表库拉进非 K 线页 chunk，并避免 components → pages 反向依赖（D-8 裁决 / T66 首屏不变量）。
+- **`api/` ↔ `store/` 互引**（各 1 处，多为类型）：小环，改动时留意。
+- **`routes/ → lib/` 26 处**：`envelope.ts`（响应包络）与 `errorMessages.ts`（业务错误码文案）是路由层公共件。
+- **import 带 `.js` 后缀**是 ESM 约定（TS 编译期解析到 `.ts`），照写即可。
