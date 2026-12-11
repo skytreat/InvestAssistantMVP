@@ -321,6 +321,25 @@
 | **T160** | 🟠 | 模拟回测（多策略固定起点 + 17:15 日更 + `/simulation`） | ① `backtest.db` 新增 `simulation_profile`（内置 wufu-rotation / dualmomentum 种子、幂等、latest_run_id 回填、无外键）；② CLI 加 `--run-id` / `--replace-existing`；③ runner 用子进程执行回测 CLI，父进程维护 running/success/failed，启动恢复遗留 running；④ 17:15 `simulation-daily` 在备份后串行执行，跳过已最新；⑤ API 三端点（列表/详情/admin 触发）；⑥ 前端 `/simulation` 页面（卡片/详情/净值回撤/周期收益/成交/轮询）；⑦ `system_log` 新增 `simulation` 类型 | ① `simulationStore` / `simulationRunner` / `simulation-api` / `simulation-page` 测试全过；② `cronSequence` 证明 17:15 在 17:05 后触发；③ 同 run_id 重跑覆盖而非累积；④ 无行情 503、busy 409、未知 404、非 admin 403；⑤ 失败落 `failed` 且不阻塞后续 profile；⑥ typecheck/lint/build 全绿 | 回测为同步 CPU（约 65s/策略），必须走子进程；`latest_run_id` 不可加 FK；CI 无真行情时触发路径按 503 测；模拟回测不得写业务账本或纸面账户 |
 
 
+### V3.17 阶段 —— 行情读写分离：只读快照 + 原子替换（2026-12-11 增补，ADR-034）
+
+> 来源：远程/多客户端查询需求（Quack/MCP）+ 写窗口内行情不可用（最近两周实测更新耗时均值 30.3 分钟）。
+> 决策与代价见 **ADR-034**（修订 ADR-012 的「读者让锁」机制）。属**基础设施/运维**变更，任务编号沿用 plan_v3 当前序列（T160 之后）。
+> 分两阶段：**阶段 1** 保留哨兵作「更新+发布进行中」信号、先跑通快照；**阶段 2** 稳定后删除哨兵、改用 systemd 状态轮询。
+> 核心不变量：tdx2db 只写 `quotes.live.duckdb`；读者只读 `quotes.duckdb` 快照；写者互斥走 `flock`；自动回退只由**确定性结构探测**触发。
+
+| 任务 | 优先级 | 名称 | 做什么 | 验收点 | 卡点/风险 |
+|---|---|---|---|---|---|
+| **T161** | 🟠 | 部署与文件布局（live/serve 拆分） | ① 拆 `quotes.live.duckdb`（仅 tdx2db 写）与 `quotes.duckdb`（读者快照）：从现有库派生 live（保留完整历史，**不能空库重建**，否则增量锚点丢失）；② `.env` 新增 `TDX2DB_DBURI=.../quotes.live.duckdb`、`DUCKDB_GENERATION_FILE`；③ `deploy/tdx2db.service` 的 `TDX2DB_DBURI` 改指 live；④ 属主/权限 `invol:invol`、`0640`（ADR-009），精确 `chown` 不用 `-R` | ① tdx2db 只打开 live、Fastify 只打开 serve；② 现有行情接口读写不受影响；③ 权限正确、普通用户不可读 | 迁移时先停后端避免双开；旧 `quotes.duckdb` 与 `.wal` 处理；`resolveDuckDBPath()` 惰性读 env（勿在模块顶层快照） |
+| **T162** | 🔴 | 发布管线 + 写者互斥 | ① 新增 `deploy/quotes-update`（`flock -n .quotes.live.lock` 包住 update+publish）；② `deploy/quotes-publish`：`VACUUM INTO` 临时文件（与 SERVE 同目录）→ 校验 → `sync` 文件+目录 → `ln -f SERVE PREV` → 原子 `mv` → `chown/chmod` → 写代际标记；③ `deploy/quotes-verify`：结构门（能打开、无 WAL、必需表齐全、`max(date)==目标日`、关键表非空、当日无重复、文件/行数宽阈值）；④ systemd `ExecStart`/`ExecStartPost` 接线 | ① 同文件系统原子替换，并发 `open(SERVE)` 不出现 ENOENT；② 并发写者被 `flock` 拒绝、不产生第二个快照；③ 坏快照不替换、旧快照继续服务；④ 替换后无 `.wal` 残留 | `VACUUM INTO` 目标必须同目录；禁止裸 `cp`；WAL 清理；`fsync` 目录；首次发布只派生不上架观察 |
+| **T163** | 🟠 | 读者代际重载（Fastify/MCP） | ① `db/duckdb.ts` 新增 `startDuckDBGenerationWatcher()`（轮询 `.quotes-generation` → `closeDuckDBInstance()`，惰性重开新 inode）；② `server.ts` 启动 watcher；③ **阶段 1** 保留哨兵，但退役 `startDuckDBWriteSentinelWatcher()` 的「见哨兵就 close」让锁行为；④ 确保 `closeDuckDBInstance()` 幂等、与在途查询串行化 | ① 写代际后 ≤2×pollMs 内关闭旧 instance，下一次查询读到新 `max(date)`；② 无双重关闭竞态；③ 替换期间查询不 500（读旧快照） | 与在途查询的竞态（ADR-012 §2.4 第 8 条统一幂等 close）；dev/CI 无代际文件时降级正常 |
+| **T164** | 🟠 | Quack/MCP 只读接入 | ① Quack 指向 serve 快照（只读）；② publish 成功后 `systemctl restart quack.service`（已定每日重启，蓝绿为可选强化）；③ MCP 若复用同进程则接代际 watcher；④ 仅 `127.0.0.1` + Caddy TLS + Bearer token，agent 无写权限 | ① publish 后 Quack 读到新快照；② agent 无法写库；③ 重启窗口 <1s 且可观测 | `rename` 不切换已打开句柄（必须重启/蓝绿）；Quack 未部署时可跳过本任务但需在 PR 说明 |
+| **T165** | 🟠 | 手动补跑统一入口 | ① `quoteRerun.ts` 退役 `enterDuckDBWriteWindow()` 的让锁；② 改走 `quotes-update`（update+publish）或 `systemctl start tdx2db.service`，与定时共享 `flock`；③ `routes/admin.ts` 抢锁失败返回 409/503「更新进行中」；④ 保留 `effective` 指纹判定 | ① 手动补跑后**快照也更新**（非只更新 live）；② 并发补跑被拒、不并写；③ 回归测试通过 | 公共文件纪律；ADR-018「不自动补跑」语义不变；错误码与前端提示对齐 |
+| **T166** | 🔴 | 发布后结构探测 + 自动回退 | ① publish 后对 `SERVE` 跑结构与 `quotes-verify` 同款探测；② **仅硬失败**（打不开/表缺失/`max(date)` 不符/关键表空）→ 原子切回 `.prev` + 写代际 + 告警；③ 探测失败先重试一次；④ `QUOTES_AUTO_REVERT_ON=structural`（默认），可关；⑤ 记录防抖、避免振荡；⑥ **C1-C12 一律不触发回退** | ① 注入坏快照能自动回退；② 误报不振荡、不长跑；③ 告警落 `system_log` + 企业微信 | 只能用确定性结构检查；C11/C12 外部源必须排除；回退后若 live 仍坏，需 hold 发布而非反复回退 |
+| **T167** | 🟡 | 阶段 2：删除哨兵 + systemd 状态轮询 | ① 快照方案稳定后，`waitForQuoteUpdateWindow()` 改为轮询 `readTdx2dbRunStatus()`（publish 在 `ExecStartPost`，`ActiveState` 覆盖更新+发布）；② 删除哨兵相关 API（`getDuckDBWriteSentinelPath`/`isDuckDBWriteSentinelPresent`/`syncDuckDBWriteSentinel`/`start\|stopDuckDBWriteSentinelWatcher`）；③ 删除 `ExecStartPre sleep 5`；④ 同步删除/改写 `duckdbSentinel.test.ts` 等测试 | ① 等待语义与阶段 1 等价；② 无哨兵文件依赖；③ 单元/集成测试全绿 | 依赖 systemd（dev/CI 降级）；需审计所有 `isDuckDBWriting()` 调用点（`dataCheck.ts`） |
+| **T168** | 🟡 | C8 观测拆分（独立议题） | ① 拆分「首跑耗时 / 含重试总耗时」记录（`system_log` 或读 systemd 字段）；② C8 阈值暂不变（仍 1200s）；③ 为是否修订 ADR-023 提供数据 | ① 能区分「重试导致超时」与「正常变慢」；② 不改变现有 C8 判定与告警 | 不改阈值、不阻塞主链；实际耗时口径需实测确认 |
+| **T169** | 🟡 | 回滚演练 + 文档同步 | ① 校验门、发布后探测、人工深回滚三条路径各演练一次并留档；② 更新 `docs/deploy.md`（目录布局 / 发布 / 回滚 / 演练 / 权限）；③ 更新 `.env.template` | ① 三条回滚路径可复现、有记录；② 部署文档与实际一致 | 演练需在隔离环境或先备份；不要在生产直接演练坏快照 |
+
 ---
 
 ## 4. 阶段出口门槛
@@ -462,3 +481,4 @@
  | 2026-11-13 | V3.15 | **跑赢档缺省补回 3 类数据质量过滤（ADR-032）**：A1 暴露冷却不生效 + 盘点确认档 3 路径不读 `cooling` ⇒ owner 决策 3 类（冷却/停牌/涨跌停）补回缺省，MA + 日涨跌仍旁路；新增 **T159**（`enforceDataQuality` 缺省 true + 版本 `das-3.3` + 基线重锚 `2290201.17/4617` + `DM_DIAGNOSE_FAST`）；实测 CAGR 10.57%→11.20%、超额 +5.18pp、MDD 不变（日涨跌单拆 −2.05pp 已确认负向不采用）；任务总数 39→40 |
  | 2026-12-08 | 状态纠偏 | **plan_v3 任务状态纠偏**：核对已合入 PR 后，将此前误标 ⬜ 的 23 个任务更正为 ✅（T119~T127 V3.1=#44、T128~T129 V3.2=#45、T142=#53、T143~T145=#49、T146~T147=#50、T149~T150=#52、T151=#55、T152=#69、T154=#177、T157=#182）；**仍开**：T153（V3.10 待 owner 决策 A/B）、T155（待 owner 裁决口径）。T152 经复核测试 30/30 通过（t152-kline-trades/klineTrades/klineOverlay）
 | 2026-12-09 | V3.16 | **模拟回测（ADR-033）**：新增 T160（`simulation_profile` + 确定性 run_id 覆盖 + 17:15 子进程日更 + 三端点 + `/simulation` 页面）；Requirements §5.4 / PRD_v3 §4.4 / SDD_v3 §9.10+§11.3 同步；任务总数 40→41 |
+| 2026-12-11 | V3.17 | **行情读写分离（ADR-034）**：新增 T161~T169（live/serve 拆分 + 发布管线/flock + 代际重载 + Quack 接入 + 手动补跑统一 + 结构探测自动回退 + 阶段2删哨兵 + C8 观测拆分 + 回滚演练/文档）；修订 ADR-012 的读者让锁；任务总数 41→50 |
