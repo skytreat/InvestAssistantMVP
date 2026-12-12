@@ -4,7 +4,9 @@ import schedule from '@fastify/schedule';
 import { ConfigStore } from './config/configStore.js';
 import {
   duckdbHealthCheck,
+  startDuckDBGenerationWatcher,
   startDuckDBWriteSentinelWatcher,
+  stopDuckDBGenerationWatcher,
   stopDuckDBWriteSentinelWatcher,
 } from './db/duckdb.js';
 import { registerRoutes } from './routes/index.js';
@@ -42,6 +44,10 @@ async function bootstrap() {
   // 方向 A（ADR-012 §2.1）：tdx2db 是独立进程，Node 必须轮询哨兵并在写窗口释放 DuckDB instance
   startDuckDBWriteSentinelWatcher();
   app.log.info('DuckDB 写哨兵轮询已启动（方向 A）');
+
+  // ADR-034：快照发布后轮询代际标记，惰性重开 serve 新 inode
+  startDuckDBGenerationWatcher();
+  app.log.info('DuckDB 快照代际轮询已启动（ADR-034）');
 
   // 注册路由
   await registerRoutes(app);
@@ -84,6 +90,7 @@ async function bootstrap() {
 process.on('SIGTERM', async () => {
   console.log('收到 SIGTERM，正在关闭...');
   stopDuckDBWriteSentinelWatcher();
+  stopDuckDBGenerationWatcher();
   const { closeDuckDBInstance } = await import('./db/duckdb.js');
   await closeDuckDBInstance();
   process.exit(0);
@@ -92,6 +99,7 @@ process.on('SIGTERM', async () => {
 process.on('SIGINT', async () => {
   console.log('收到 SIGINT，正在关闭...');
   stopDuckDBWriteSentinelWatcher();
+  stopDuckDBGenerationWatcher();
   const { closeDuckDBInstance } = await import('./db/duckdb.js');
   await closeDuckDBInstance();
   process.exit(0);

@@ -74,6 +74,10 @@ interface DuckDBSingleton {
   externalWriting: boolean;
   /** 哨兵轮询定时器（进程内只允许一个） */
   sentinelWatcher: ReturnType<typeof setInterval> | null;
+  /** 快照代际轮询定时器（ADR-034，进程内只允许一个） */
+  generationWatcher: ReturnType<typeof setInterval> | null;
+  /** 上次观察到的代际标记 token；undefined 表示尚未建立基线 */
+  generationToken: string | null | undefined;
 }
 
 const GLOBAL_KEY = '__investDuckDBSingleton__';
@@ -81,13 +85,40 @@ const GLOBAL_KEY = '__investDuckDBSingleton__';
 function singleton(): DuckDBSingleton {
   const g = globalThis as unknown as Record<string, DuckDBSingleton | undefined>;
   if (!g[GLOBAL_KEY]) {
-    g[GLOBAL_KEY] = { promise: null, writing: false, externalWriting: false, sentinelWatcher: null };
+    g[GLOBAL_KEY] = {
+      promise: null,
+      writing: false,
+      externalWriting: false,
+      sentinelWatcher: null,
+      generationWatcher: null,
+      generationToken: undefined,
+    };
   }
   const s = g[GLOBAL_KEY] as DuckDBSingleton;
   // 兼容已存在的旧结构（热更新 / 测试跨文件复用 globalThis 时）
   if (s.externalWriting === undefined) s.externalWriting = false;
   if (s.sentinelWatcher === undefined) s.sentinelWatcher = null;
+  if (s.generationWatcher === undefined) s.generationWatcher = null;
+  if (s.generationToken === undefined) s.generationToken = undefined;
   return s;
+}
+
+/**
+ * 是否启用「只读快照」模式（ADR-034 阶段 1）。
+ *
+ * 启用后读者只读 `quotes.duckdb` 快照，tdx2db 写 `quotes.live.duckdb`，二者不同文件，
+ * 因此哨兵存在时**不再**释放 instance / 拒绝查询；哨兵仍作为「更新+发布进行中」信号
+ * 供 cron 等待（`isDuckDBWriting()` 语义不变）。
+ */
+export function isDuckDBSnapshotMode(): boolean {
+  return process.env.QUOTES_SNAPSHOT_MODE === '1';
+}
+
+/** 快照代际标记路径（惰性读 env） */
+export function getDuckDBGenerationPath(): string {
+  return (
+    process.env.DUCKDB_GENERATION_FILE ?? path.join(path.dirname(resolveDuckDBPath()), '.quotes-generation')
+  );
 }
 
 /** 进程内写窗口是否打开（方向 B：Node 主动触发 tdx2db 时置 true） */
@@ -115,15 +146,18 @@ async function getInstance(): Promise<DuckDBInstance> {
   if (s.writing) {
     throw new Error('DuckDB 正在被行情更新写入（inProcessWriting），请稍后重试');
   }
-  // 方向 A：外部 tdx2db 正在写库（哨兵存在）⇒ 禁止重建 instance
-  if (s.externalWriting) {
-    throw new Error('DuckDB 正在被行情更新写入（tdx2db sentinel），请稍后重试');
-  }
-  // 竞态兜底：watcher 还没看到哨兵时，查询也不能抢锁
-  if (isDuckDBWriteSentinelPresent()) {
-    s.externalWriting = true;
-    await closeDuckDBInstance();
-    throw new Error('DuckDB 正在被行情更新写入（tdx2db sentinel），请稍后重试');
+  // 方向 A：外部 tdx2db 正在写库（哨兵存在）⇒ 禁止重建 instance。
+  // 快照模式下读者读的是 serve 快照，与 live 不同文件，无需让锁（ADR-034）。
+  if (!isDuckDBSnapshotMode()) {
+    if (s.externalWriting) {
+      throw new Error('DuckDB 正在被行情更新写入（tdx2db sentinel），请稍后重试');
+    }
+    // 竞态兜底：watcher 还没看到哨兵时，查询也不能抢锁
+    if (isDuckDBWriteSentinelPresent()) {
+      s.externalWriting = true;
+      await closeDuckDBInstance();
+      throw new Error('DuckDB 正在被行情更新写入（tdx2db sentinel），请稍后重试');
+    }
   }
   if (!s.promise) {
     // access_mode: 'READ_ONLY' —— 落实 AGENTS.md:376「Fastify 对 DuckDB 只有 SELECT 权限」
@@ -178,7 +212,8 @@ export async function syncDuckDBWriteSentinel(): Promise<boolean> {
   const present = isDuckDBWriteSentinelPresent();
   if (present && !s.externalWriting) {
     s.externalWriting = true;
-    await closeDuckDBInstance();
+    // 快照模式：读者读 serve，不需要释放 serve instance（也不会挡 live 写入）。
+    if (!isDuckDBSnapshotMode()) await closeDuckDBInstance();
   } else if (!present && s.externalWriting) {
     s.externalWriting = false;
   }
@@ -209,6 +244,47 @@ export function stopDuckDBWriteSentinelWatcher(): void {
   clearInterval(s.sentinelWatcher);
   s.sentinelWatcher = null;
   s.externalWriting = false;
+}
+
+/** 读取代际标记的 token（mtime+size）；文件不存在返回 null */
+function readGenerationToken(): string | null {
+  try {
+    const stat = fs.statSync(getDuckDBGenerationPath());
+    return `${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 启动快照代际轮询（ADR-034，进程内幂等）。
+ *
+ * publish 原子替换 serve 后写 `.quotes-generation`；本 watcher 看到标记变化即调用
+ * `closeDuckDBInstance()`，下一次查询惰性打开新 inode。只读窗口内查询继续读旧快照
+ * （rename 不切断已打开句柄），不会 500。
+ *
+ * 启动时先建立基线，避免把「上一次发布」误判成本次需要重开。
+ */
+export function startDuckDBGenerationWatcher(pollMs = 1_000): void {
+  const s = singleton();
+  if (s.generationWatcher) return;
+  s.generationToken = readGenerationToken();
+  s.generationWatcher = setInterval(() => {
+    const token = readGenerationToken();
+    if (token === s.generationToken) return;
+    s.generationToken = token;
+    if (token !== null) void closeDuckDBInstance();
+  }, pollMs);
+  s.generationWatcher.unref?.();
+}
+
+/** 停止快照代际轮询（幂等） */
+export function stopDuckDBGenerationWatcher(): void {
+  const s = singleton();
+  if (!s.generationWatcher) return;
+  clearInterval(s.generationWatcher);
+  s.generationWatcher = null;
+  s.generationToken = undefined;
 }
 
 /**
