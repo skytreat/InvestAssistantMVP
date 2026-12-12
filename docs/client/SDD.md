@@ -1278,7 +1278,7 @@ CREATE INDEX IF NOT EXISTS idx_system_log_date ON system_log(log_date, log_type,
 
 tdx2db 原生产出，**不做任何 schema 变更**。MVP 只读子集如下：
 
-> 🔴 **读写分离（ADR-034）**：tdx2db 只写 `quotes.live.duckdb`；以下表/视图由每日发布流程从 live `VACUUM INTO` 派生到 `quotes.duckdb` **只读快照**。Fastify / 插件引擎 / C1-C12 / Quack 一律读快照，**永不打开 live**。快照每日原子替换，并用 `.quotes-generation` 通知读者重开。
+> 🔴 **读写分离（ADR-034）**：tdx2db 只写 `quotes.live.duckdb`；以下表/视图由每日发布流程从 live `COPY FROM DATABASE` 派生到 `quotes.duckdb` **只读快照**。Fastify / 插件引擎 / C1-C12 / Quack 一律读快照，**永不打开 live**。快照每日原子替换，并用 `.quotes-generation` 通知读者重开。
 
 #### 📖 原始表（raw_）
 
@@ -1506,7 +1506,7 @@ sequenceDiagram
         Live-->>TDX2DB: rows affected >= 3000
         TDX2DB-->>SysTimer: exit code 0
         SysTimer->>Publish: quotes-update 内发布快照
-        Publish->>Live: VACUUM INTO 临时文件（同目录）
+        Publish->>Live: COPY FROM DATABASE 临时文件（同目录）
         Publish->>Publish: 结构校验门（§4.4）
         Publish->>DuckDB: 原子 rename（保留 .prev）
         Publish->>Fastify: 写 .quotes-generation
@@ -2653,7 +2653,7 @@ Environment=TDX2DB_RETRY_DELAY_SEC=300
 Environment=TDX2DB_ATTEMPT_TIMEOUT_SEC=1800
 # 哨兵阶段 1 保留为「更新+发布进行中」信号；阶段 2 删除并改 systemd 状态轮询（ADR-034）
 ExecStartPre=/bin/sh -c 'echo $$ > /opt/invol/IA_Prod/.tdx2db-writing && sleep 5'
-# 统一入口：内部 flock → tdx2db-run 写 live → quotes-publish（VACUUM INTO/校验/原子 rename/写代际）
+# 统一入口：内部 flock → tdx2db-run 写 live → quotes-publish（COPY FROM DATABASE/校验/原子 rename/写代际）
 ExecStart=/usr/local/bin/quotes-update
 ExecStartPost=/bin/rm -f /opt/invol/IA_Prod/.tdx2db-writing
 ExecStopPost=-/bin/rm -f /opt/invol/IA_Prod/.tdx2db-writing
@@ -2695,7 +2695,7 @@ WantedBy=timers.target
 | 脚本 | 触发 | 用途 |
 |------|------|------|
 | `restore_duckdb.sh` | 手动 | 从远程下载 → 解压 → COPY FROM PARQUET → 完整性校验 |
-| `quotes-update` / `quotes-publish` / `quotes-verify` | 17:00 `ExecStart`（ADR-034） | 行情更新 + 快照发布（flock → tdx2db 写 live → VACUUM INTO/校验/原子 rename/写代际） |
+| `quotes-update` / `quotes-publish` / `quotes-verify` | 17:00 `ExecStart`（ADR-034） | 行情更新 + 快照发布（flock → tdx2db 写 live → COPY FROM DATABASE/校验/原子 rename/写代际） |
 | `restore_sqlite.sh` | 手动 | 从远程下载 → 直接替换文件 → 启动验证 |
 | `verify_backup.sh` | 每月 cron 自动 | 下载备份 → 校验 schema → 抽样数据完整性 |
 | `deploy/deploy.sh` | 部署时手动 / CI | git pull → npm ci → build → 原子切换 `/opt/invol/IA_Prod/app` → 健康检查失败自动回滚 |
