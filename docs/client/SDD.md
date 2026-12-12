@@ -107,8 +107,8 @@ graph TB
 |------|------|---------|------|
 | Caddy | 反向代理 | 进程守护 | HTTPS 终止 + 反代 |
 | Fastify | HTTP 服务 | 进程守护 | 所有 API + 内部 cron（校验/信号/除权/备份）+ 插件引擎 |
-| tdx2db | Go 二进制 | systemd timer 按需启动（17:00）| 每日增量更新 DuckDB；Phase 1 首次 bootstrap 也用它 |
-| DuckDB | 文件数据库 | 无守护，按需打开关闭 | 行情只读查询 |
+| tdx2db | Go 二进制 | systemd timer 按需启动（17:00）| 每日增量更新 `quotes.live.duckdb`（内部行情库）；Phase 1 首次 bootstrap 也用它 |
+| DuckDB | 文件数据库 | 无守护，按需打开关闭 | 读：`quotes.duckdb` 只读快照；写：仅 tdx2db 写 `quotes.live.duckdb`（ADR-034） |
 | SQLite | 文件数据库 | 无守护，按需打开关闭（WAL 模式）| 业务读写 |
 | 远程存储 | 外部服务 | 第三方托管 | 定期备份 + Lifecycle Policy |
 
@@ -117,9 +117,9 @@ graph TB
 | 方向 | 延迟 | 数据量 | 说明 |
 |------|------|--------|------|
 | 浏览器 → Fastify API | 本地直连 | KB 级/请求 | 业务操作 |
-| Fastify API → DuckDB | 本地文件 IO | MB 级/查询 | 行情只读查询 |
+| Fastify API → DuckDB | 本地文件 IO | MB 级/查询 | 读 `quotes.duckdb` 只读快照 |
 | Fastify API → SQLite | 本地文件 IO | KB 级/事务 | 业务读写 |
-| tdx2db → DuckDB | 本地文件 IO | MB ~ GB 级/天 | 行情增量 |
+| tdx2db → DuckDB | 本地文件 IO | MB ~ GB 级/天 | 写 `quotes.live.duckdb`（行情增量） |
 | Fastify → 东财 HTTP | 外部网络 | KB 级/请求 × 20 | C12 校验（节流） |
 | Fastify → Tushare HTTP | 外部网络 | KB 级/请求 | C11 校验（每日 1 次）|
 | Fastify → 远程存储 | 外部网络 | MB ~ GB 级/次 | 每日备份上传 |
@@ -256,7 +256,7 @@ apps/frontend/                             # Vite + React SPA，只发静态资�
 ```
 
 **外部工具（非 Node.js，不在 workspace 内）**：
-- `tdx2db` — systemd timer 调度的 Go 二进制（`tdx2db cron --dburi 'duckdb:///opt/invol/IA_Prod/quotes.duckdb'`）
+- `tdx2db` — systemd timer 调度的 Go 二进制（`tdx2db cron --dburi 'duckdb:///opt/invol/IA_Prod/quotes.live.duckdb'`；只写 live，快照由 `quotes-publish` 发布，ADR-034）
 - `rclone` — 系统包安装（`/usr/bin/rclone`，备份上传）
 
 **为什么 workspace 只有 Node.js 项目但保留 tdx2db Go 二进制**：
@@ -586,6 +586,8 @@ registerIndicator({
 ### 2.9 备份策略选型
 
 #### 行情数据（DuckDB ≈ 1.2GB，可重建）
+
+> **ADR-034**：备份读的是 serve 快照 `quotes.duckdb`（与其他读者同源），不读 live。
 
 | 方案 | 实现 | 压缩比 | 实现成本 | 恢复步骤 |
 |------|------|--------|---------|---------|
@@ -1276,6 +1278,8 @@ CREATE INDEX IF NOT EXISTS idx_system_log_date ON system_log(log_date, log_type,
 
 tdx2db 原生产出，**不做任何 schema 变更**。MVP 只读子集如下：
 
+> 🔴 **读写分离（ADR-034）**：tdx2db 只写 `quotes.live.duckdb`；以下表/视图由每日发布流程从 live `VACUUM INTO` 派生到 `quotes.duckdb` **只读快照**。Fastify / 插件引擎 / C1-C12 / Quack 一律读快照，**永不打开 live**。快照每日原子替换，并用 `.quotes-generation` 通知读者重开。
+
 #### 📖 原始表（raw_）
 
 | 表名 | 说明 | MVP 消费方 | 关键列 |
@@ -1479,12 +1483,16 @@ tdx2db 原生产出，**不做任何 schema 变更**。MVP 只读子集如下：
 ### 5.1 每日收盘后 5 段自动化流程（含异常分支）
 
 > **调度机制**：行情更新由 systemd timer（17:00）调度独立 tdx2db Go 二进制；Fastify 内部 @fastify/schedule 在 17:01-17:05 串行调度校验 / 信号 / 除权 / 备份 4 段。两套调度器各司其职。
+>
+> 🔴 **2026-12-11 起按 ADR-034 修订**：tdx2db 只写 `quotes.live.duckdb`；`quotes-update`（`ExecStart` 内）从 live 派生 `quotes.duckdb` 只读快照并**同文件系统原子 rename**；读者只读快照、通过 `.quotes-generation` 重开。**取代 ADR-012 的读者让锁**。
 
 ```mermaid
 sequenceDiagram
     participant SysTimer as systemd timer<br/>(17:00)
     participant TDX2DB as tdx2db
-    participant DuckDB as DuckDB
+    participant Live as quotes.live.duckdb
+    participant Publish as quotes-publish
+    participant DuckDB as quotes.duckdb<br/>(只读快照)
     participant FastifyCron as Fastify Cron<br/>(17:01-17:05)
     participant Fastify as Fastify App
     participant EastMoney as 东财 HTTP
@@ -1493,16 +1501,22 @@ sequenceDiagram
     participant SQLite as SQLite
 
     SysTimer->>+TDX2DB: 启动 tdx2db-update.timer
-    TDX2DB->>DuckDB: 增量更新日线
+    TDX2DB->>Live: 增量更新日线
     alt 更新成功
-        DuckDB-->>TDX2DB: rows affected >= 3000
+        Live-->>TDX2DB: rows affected >= 3000
         TDX2DB-->>SysTimer: exit code 0
+        SysTimer->>Publish: quotes-update 内发布快照
+        Publish->>Live: VACUUM INTO 临时文件（同目录）
+        Publish->>Publish: 结构校验门（§4.4）
+        Publish->>DuckDB: 原子 rename（保留 .prev）
+        Publish->>Fastify: 写 .quotes-generation
+        Fastify->>Fastify: closeDuckDBInstance() 后重开新快照
     else 更新失败
-        DuckDB-->>TDX2DB: rows affected < 3000
+        Live-->>TDX2DB: rows affected < 3000
         TDX2DB-->>SysTimer: exit code non-zero
     end
 
-    Note over Fastify,FastifyCron: 17:01 触发数据校验
+    Note over Fastify,FastifyCron: 17:01 触发数据校验（先等更新+发布完成）
     FastifyCron->>SQLite: 记录 datacheck 开始
     loop C1 到 C8 内部一致性校验
         FastifyCron->>DuckDB: SELECT 日线行数
@@ -1543,12 +1557,7 @@ sequenceDiagram
     Note right of FastifyCron: 连续 5 只失败 整项 SKIP
 
     FastifyCron->>SQLite: INSERT system_log level summary
-    alt WARN 或 ERROR 触发补跑
-        FastifyCron-->>TDX2DB: 补跑行情
-        TDX2DB->>DuckDB: 重新拉取并覆盖
-        TDX2DB-->>FastifyCron: exit code
-        FastifyCron->>SQLite: INSERT system_log type auto retry
-    end
+    Note over FastifyCron: ADR-018：校验 WARN/ERROR 不再自动补跑（增量语义下为空操作），只告警
 
     alt 检测到 tdx2db exit code 非零
         FastifyCron->>SQLite: INSERT system_log level ERROR
@@ -1599,17 +1608,17 @@ sequenceDiagram
 | # | 场景 | 表现 | 协调策略 |
 |---|------|------|---------|
 | 1 | ✅ tdx2db 成功 + 有新数据 | DuckDB 最新日期 == 今天 | 正常流程，Fastify cron 直接进入 C1 校验 |
-| 2 | ❌ tdx2db 失败 | tdx2db exit_code ≠ 0 | Fastify 触发补跑（`systemd-run --wait` 同步等），补跑还失败则 ERROR 并 SKIP 后续 |
-| 3 | ⚠️ tdx2db 成功但无新数据 | tdx2db exit_code=0，但 DuckDB 最新日期 < 今天 | 交易日历判断：如果今天是交易日 → 视为异常（数据源延迟），触发补跑；如果不是交易日 → 正常 SKIP 所有后续段 |
-| 4 | 🔄 tdx2db 正在写入时 Fastify 启动 | DuckDB 文件被独占写入 | ⚠️ **I-20 实测证伪**：DuckDB 是**单写者文件锁**，不是 MVCC 共享读 ⇒ 读写进程**不能共存**。修法：Fastify 必须先 `closeDuckDBInstance()` 让锁（ADR-012 §2.3），外部写期间返回可重试错误。设 **5 秒连接超时 + retry 2 次** 仅作为兜底 |
+| 2 | ❌ tdx2db 失败 | tdx2db exit_code ≠ 0 | **不自动补跑**（ADR-018）；写 `tdx2db_update/ERROR` + 告警，跳过后续段 |
+| 3 | ⚠️ tdx2db 成功但无新数据 | tdx2db exit_code=0，但快照最新日期 < 今天 | 交易日历判断：交易日 → **唯一有效补跑分支**（走统一 `quotes-update`，含 publish）；补跑后仍无数据 → ERROR；非交易日 → SKIP 后续段 |
+| 4 | 🔄 tdx2db 正在写入时 Fastify 启动 | DuckDB 单写者文件锁 | **ADR-034**：读者只读 `quotes.duckdb` 快照，**不打开 live** ⇒ 与 tdx2db 无锁竞争；写期间继续读旧快照，代际变化后重开。发布管线/补跑用 `flock` 保证写者互斥 |
 
 **协调机制细节**：
 
 ```
 17:01 Fastify cron 触发
     │
-    ├─ Step 1: 等待 tdx2db 写窗口结束（`.tdx2db-writing` 消失；默认最长 35 分钟）
-    │   ├─ 17:01 起每 1 秒轮询哨兵
+    ├─ Step 1: 等待「更新 + 发布」完成（`.tdx2db-writing` 消失 / 代际更新；默认最长 85 分钟）
+    │   ├─ 17:01 起每 1 秒轮询哨兵（阶段 2 改为 systemd 状态轮询）
     │   ├─ 哨兵消失 → `systemctl show` 读取最近一次运行结果，进入 Step 2
     │   ├─ 超过等待上限 → 写 datacheck/WARN，跳过当天剩余段（不读半写数据）
     │   └─ 后三段（信号/除权/备份）通过串行队列等待校验段完成
@@ -1621,12 +1630,12 @@ sequenceDiagram
     │   │   ├─ 今天不是交易日 → 所有后续段 SKIP（写 system_log level=SKIP，reason="non-trading day"）
     │   │   └─ 今天是交易日 → 数据源延迟，进入 Step 3 补跑
     │
-    ├─ Step 3: 补跑 tdx2db
-    │   ├─ Fastify 调用 systemd-run --wait tdx2db cron --dburi 'duckdb:///opt/invol/IA_Prod/quotes.duckdb'
-    │   ├─ 同步等待（timeout 5 分钟），拿到 exit_code
-    │   ├─ exit_code=0 + DuckDB 有新数据 → 继续 C1-C12
-    │   ├─ exit_code=0 但 DuckDB 仍无新数据 → 视为数据源整体不可用，ERROR + SKIP
-    │   └─ exit_code≠0 或 timeout → ERROR + SKIP，不阻塞第二天
+    ├─ Step 3: 补跑（仅「成功但无新数据」分支；ADR-018）
+    │   ├─ 统一走 quotes-update（tdx2db 写 live + publish 快照，全程 flock）
+    │   ├─ 同步等待（按 TDX2DB_RERUN_TIMEOUT_MS），拿到结果
+    │   ├─ 成功且快照有新数据 → 继续 C1-C12
+    │   ├─ 成功但快照仍无新数据 → 视为数据源整体不可用，ERROR + SKIP
+    │   └─ 失败/超时 → ERROR + SKIP，不阻塞第二天
     │
     └─ Step 4: 串行执行剩余 3 段（信号 / 除权 / 备份）
         ├─ 如果 Step 2/3 判定继续 → cron 到点后排队，按 校验→信号→除权→备份 依次执行
@@ -1637,10 +1646,10 @@ sequenceDiagram
 
 ```bash
 # 方式 A：systemd-run --wait（推荐，Fastify 同步拿 exit_code）
-systemd-run --wait --user \
-  tdx2db cron --dburi 'duckdb:///opt/invol/IA_Prod/quotes.duckdb'
+# 必须走统一入口 quotes-update（内部 flock → tdx2db 写 live → quotes-publish 发布快照）
+systemd-run --wait /usr/local/bin/quotes-update
 
-# 方式 B：systemctl start（异步，Fastify 需后续轮询状态）
+# 方式 B：systemctl start（异步，Fastify 需后续轮询状态；同样走 unit 的 quotes-update）
 systemctl start tdx2db.service
 # 然后查询状态
 systemctl status tdx2db.service --no-pager --lines=0
@@ -2530,22 +2539,22 @@ SDD 之前只描述了每日增量更新流程，**首次部署时的全量行�
 flowchart LR
     A["新 VM 准备就绪"] --> B["下载 tdx2db 预编译二进制<br/>wget github.com/jing2uo/tdx2db/releases<br/>→ tar -xzf → mv 到 /usr/local/bin/tdx2db"]
     B --> C["下载通达信日线完整包<br/>wget https://data.tdx.com.cn/vipdoc/hsjday.zip<br/>→ unzip -q -d vipdoc"]
-    C --> D["tdx2db init --dburi 'duckdb:///opt/invol/IA_Prod/quotes.duckdb'<br/>--dayfiledir ./vipdoc"]
+    C --> D["tdx2db init --dburi 'duckdb:///opt/invol/IA_Prod/quotes.live.duckdb'<br/>--dayfiledir ./vipdoc"]
     D --> E["DuckDB 文件 ≈ 1.2GB"]
     E --> F["完整性校验<br/>duckdb .tables + COUNT(*) ≥ 5000"]
-    F --> G["chmod 600 quotes.duckdb<br/>配置 systemd unit"]
+    F --> G["chmod 600 quotes.duckdb / quotes.live.duckdb<br/>配置 systemd unit"]
     G --> H["初始化成功<br/>后续走每日增量流程（tdx2db cron + systemd timer）"]
 ```
 
 **命令参考**（已从用户侧确认）：
 ```bash
-# 首次初始化
+# 首次初始化（写入 live；随后由 quotes-publish 生成 serve 快照）
 mkdir -p vipdoc /opt/invol/IA_Prod
 wget https://data.tdx.com.cn/vipdoc/hsjday.zip && unzip -q hsjday.zip -d vipdoc
-tdx2db init --dburi 'duckdb:///opt/invol/IA_Prod/quotes.duckdb' --dayfiledir ./vipdoc
+tdx2db init --dburi 'duckdb:///opt/invol/IA_Prod/quotes.live.duckdb' --dayfiledir ./vipdoc
 
-# 每日增量更新（systemd timer 调度）
-tdx2db cron --dburi 'duckdb:///opt/invol/IA_Prod/quotes.duckdb'
+# 每日增量更新（生产由 systemd 的 quotes-update 统一执行；内部 flock → 写 live → 发布快照）
+tdx2db cron --dburi 'duckdb:///opt/invol/IA_Prod/quotes.live.duckdb'
 ```
 
 ---
@@ -2637,12 +2646,15 @@ UMask=0077
 # 预算 = ExecStartPre 5s + 2 次 × 30min + 5min 间隔 = 65min，再留 10min 余量。
 TimeoutStartSec=4500
 Environment=TDX2DB_BIN=/usr/local/bin/tdx2db
-Environment=TDX2DB_DBURI=duckdb:///opt/invol/IA_Prod/quotes.duckdb
+Environment=TDX2DB_DBURI=duckdb:///opt/invol/IA_Prod/quotes.live.duckdb
+Environment=DUCKDB_GENERATION_FILE=/opt/invol/IA_Prod/.quotes-generation
 Environment=TDX2DB_ATTEMPTS=2
 Environment=TDX2DB_RETRY_DELAY_SEC=300
 Environment=TDX2DB_ATTEMPT_TIMEOUT_SEC=1800
+# 哨兵阶段 1 保留为「更新+发布进行中」信号；阶段 2 删除并改 systemd 状态轮询（ADR-034）
 ExecStartPre=/bin/sh -c 'echo $$ > /opt/invol/IA_Prod/.tdx2db-writing && sleep 5'
-ExecStart=/usr/local/bin/tdx2db-run
+# 统一入口：内部 flock → tdx2db-run 写 live → quotes-publish（VACUUM INTO/校验/原子 rename/写代际）
+ExecStart=/usr/local/bin/quotes-update
 ExecStartPost=/bin/rm -f /opt/invol/IA_Prod/.tdx2db-writing
 ExecStopPost=-/bin/rm -f /opt/invol/IA_Prod/.tdx2db-writing
 StandardOutput=journal
@@ -2672,8 +2684,9 @@ WantedBy=timers.target
 ```
 
 **权限说明**：
-- DuckDB 文件 `/opt/invol/IA_Prod/quotes.duckdb` owner 为 `invol:invol`，模式 `600`（ADR-009）
-- Fastify 与 tdx2db 均以专用账号 `invol` 运行；Fastify 对 DuckDB 只有 SELECT 权限
+- DuckDB 文件族（ADR-034）：`quotes.live.duckdb`（仅 tdx2db 写）、`quotes.duckdb`（读者只读快照）、`quotes.duckdb.prev`（回滚），owner `invol:invol`，模式 `0600`（ADR-009）
+- Fastify 与 tdx2db 均以专用账号 `invol` 运行；Fastify 只读 `quotes.duckdb` 快照、**不打开 live**；写入权仅 tdx2db
+- 代际标记 `/opt/invol/IA_Prod/.quotes-generation`；写者互斥锁 `/opt/invol/IA_Prod/.quotes.live.lock`
 - 目录权限由 `deploy/deploy.sh` 定向设置：`data/`、`backup/`、`plugins/` 750，
   `secrets/` 700；不要对整个 `/opt/invol` 做 `chown -R`（会波及代码仓库）
 
@@ -2682,6 +2695,7 @@ WantedBy=timers.target
 | 脚本 | 触发 | 用途 |
 |------|------|------|
 | `restore_duckdb.sh` | 手动 | 从远程下载 → 解压 → COPY FROM PARQUET → 完整性校验 |
+| `quotes-update` / `quotes-publish` / `quotes-verify` | 17:00 `ExecStart`（ADR-034） | 行情更新 + 快照发布（flock → tdx2db 写 live → VACUUM INTO/校验/原子 rename/写代际） |
 | `restore_sqlite.sh` | 手动 | 从远程下载 → 直接替换文件 → 启动验证 |
 | `verify_backup.sh` | 每月 cron 自动 | 下载备份 → 校验 schema → 抽样数据完整性 |
 | `deploy/deploy.sh` | 部署时手动 / CI | git pull → npm ci → build → 原子切换 `/opt/invol/IA_Prod/app` → 健康检查失败自动回滚 |
