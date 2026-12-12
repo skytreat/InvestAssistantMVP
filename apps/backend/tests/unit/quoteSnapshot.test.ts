@@ -138,6 +138,60 @@ describe('quotes 只读快照发布（ADR-034 T162）', () => {
     expect(fs.existsSync(servePath)).toBe(false);
   });
 
+  it('T166 发布后探测失败自动回退 .prev，并写 revert 代际与防抖状态', async () => {
+    await createMarketDb(livePath, '2026-12-11', ['sh600000']);
+    await publishSnapshot({ livePath, servePath, verify: VERIFY });
+
+    await appendBars(livePath, '2026-12-12', ['sh600001']);
+    await expect(
+      publishSnapshot({
+        livePath,
+        servePath,
+        verify: VERIFY,
+        autoRevert: true,
+        postProbe: async () => ({
+          ok: false,
+          checks: [{ name: 'open', ok: false, detail: 'injected failure' }],
+          metrics: {},
+        }),
+      }),
+    ).rejects.toThrow(/已自动回退/);
+
+    expect(await serveMaxDate(servePath)).toBe('2026-12-11');
+    const marker = JSON.parse(fs.readFileSync(path.join(dir, '.quotes-generation'), 'utf8')) as {
+      kind: string;
+    };
+    expect(marker.kind).toBe('revert');
+    expect(fs.existsSync(path.join(dir, '.quotes-autorevert.json'))).toBe(true);
+  });
+
+  it('T166 自动回退冷却期内不重复回退，保留现场并抛错', async () => {
+    await createMarketDb(livePath, '2026-12-11', ['sh600000']);
+    await publishSnapshot({ livePath, servePath, verify: VERIFY });
+
+    fs.writeFileSync(
+      path.join(dir, '.quotes-autorevert.json'),
+      JSON.stringify({ lastAutoRevertAt: new Date().toISOString(), reason: 'seed' }),
+    );
+    await appendBars(livePath, '2026-12-12', ['sh600001']);
+    await expect(
+      publishSnapshot({
+        livePath,
+        servePath,
+        verify: VERIFY,
+        autoRevert: true,
+        postProbe: async () => ({
+          ok: false,
+          checks: [{ name: 'open', ok: false, detail: 'injected failure' }],
+          metrics: {},
+        }),
+      }),
+    ).rejects.toThrow(/冷却期/);
+
+    // 未回退：serve 仍是本次的新快照，等待人工处理。
+    expect(await serveMaxDate(servePath)).toBe('2026-12-12');
+  });
+
   it('migrate 从现有库派生 live，且拒绝覆盖已存在的 live', async () => {
     await createMarketDb(servePath, '2026-12-11', ['sh600000', 'sh600001']);
     const result = await migrateToLive(servePath, livePath, { verify: VERIFY });

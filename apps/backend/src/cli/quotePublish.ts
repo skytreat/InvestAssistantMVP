@@ -132,6 +132,14 @@ async function runVerify(values: Map<string, string>): Promise<number> {
   return result.ok ? 0 : 1;
 }
 
+function resolveAutoRevert(values: Map<string, string>): boolean {
+  if (values.has('no-auto-revert')) return false;
+  const mode = (values.get('auto-revert-on') ?? process.env.QUOTES_AUTO_REVERT_ON ?? 'structural')
+    .trim()
+    .toLowerCase();
+  return mode !== 'off' && mode !== 'none' && mode !== 'false' && mode !== '0';
+}
+
 async function runPublish(values: Map<string, string>): Promise<number> {
   const servePath = resolveServePath(values);
   const result = await publishSnapshot({
@@ -140,6 +148,7 @@ async function runPublish(values: Map<string, string>): Promise<number> {
     prevPath: resolvePrev(values, servePath),
     generationPath: resolveGeneration(values, servePath),
     verify: verifyOptions(values),
+    autoRevert: resolveAutoRevert(values),
   });
   printPublish(result);
   return 0;
@@ -191,7 +200,7 @@ async function main(): Promise<void> {
       console.error(
         '用法：quotePublish <verify|publish|revert|migrate> [...]\n' +
           '  verify  [--file <path>] [--expect-date YYYY-MM-DD]\n' +
-          '  publish [--live <path>] [--serve <path>]\n' +
+          '  publish [--live <path>] [--serve <path>] [--no-auto-revert]\n' +
           '  revert  [--serve <path>]\n' +
           '  migrate --source <serve> [--live <live>]',
       );

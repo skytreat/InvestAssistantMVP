@@ -614,10 +614,19 @@ async function checkC8(tradeDate: string): Promise<CheckSummary> {
       };
     }
     const result: CheckResult = durationSec <= TOLERANCES.MAX_UPDATE_SECONDS ? 'PASS' : 'WARN';
+    // T168：仅在 detail 中补充尝试拆分，判定仍按总量 duration_s（阈值不变）。
+    const attempts = Number((parsed as { attempts?: unknown })?.attempts);
+    const firstAttemptSec = Number(
+      (parsed as { first_attempt_duration_s?: unknown })?.first_attempt_duration_s,
+    );
+    const attemptNote =
+      Number.isFinite(attempts) && attempts > 1 && Number.isFinite(firstAttemptSec)
+        ? `，共 ${attempts} 次尝试（首跑 ${firstAttemptSec}s）`
+        : '';
     return {
       checkId: 'C8',
       result,
-      detail: `行情更新耗时 ${durationSec}s（上限 ${TOLERANCES.MAX_UPDATE_SECONDS}s，日志时间 ${row.createdAt}）`,
+      detail: `行情更新耗时 ${durationSec}s${attemptNote}（上限 ${TOLERANCES.MAX_UPDATE_SECONDS}s，日志时间 ${row.createdAt}）`,
       durationMs: Date.now() - start,
     };
   } catch (err) {

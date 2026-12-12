@@ -349,6 +349,10 @@ export async function registerAdminRoutes(app: FastifyInstance) {
           date: targetDate,
         }),
       });
+      // T165：另一写者持锁（quotes-update 退出 75）→ 409，等待定时/在跑更新完成
+      if (result.busy) {
+        return reply.code(409).send(fail(409, 'QUOTE_UPDATE_IN_PROGRESS', '行情更新进行中，请稍后再试'));
+      }
       // 补跑成功后重跑一次校验，让管理员直接看到最新四色结果
       let checks: unknown = null;
       if (result.status === 'SUCCESS') {

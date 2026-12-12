@@ -13,6 +13,7 @@
 //   - 无 systemd 环境（本地开发 / CI）→ SKIP，不误报
 
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import { promisify } from 'node:util';
 import { ConfigStore } from '../config/configStore.js';
 import { writeSystemLog } from './logger.js';
@@ -39,8 +40,14 @@ export interface Tdx2dbRunStatus {
   exitCode?: number;
   startedAt?: string;
   finishedAt?: string;
-  /** 本轮执行时长（秒）；systemd 时间戳精度为秒 */
+  /** 本轮执行时长（秒）；systemd 时间戳精度为秒（总量，含重试；C8 判定口径不变） */
   durationSec?: number;
+  /** T168：首跑耗时（秒），来自 tdx2db-run 状态文件 */
+  firstAttemptDurationSec?: number;
+  /** T168：本轮总尝试次数（含首跑） */
+  attempts?: number;
+  /** T168：总耗时 − 各次尝试耗时之和（重试间隔等），秒 */
+  retryOverheadSec?: number;
   message: string;
 }
 
@@ -149,6 +156,81 @@ export function classifyTdx2dbStatus(fields: Record<string, string>, now = Date.
   };
 }
 
+export interface Tdx2dbAttemptTiming {
+  attempt: number;
+  startedAt: string;
+  finishedAt: string;
+  durationSec: number;
+  exitCode: number;
+}
+
+export interface Tdx2dbRunTiming {
+  startedAt?: string;
+  finishedAt?: string | null;
+  attempts: Tdx2dbAttemptTiming[];
+}
+
+/** 解析 tdx2db-run.sh 写的状态文件（T168）；损坏/不合规返回 null，不影响主判定。 */
+export function parseTdx2dbRunTiming(text: string): Tdx2dbRunTiming | null {
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (!Array.isArray(parsed.attempts) || parsed.attempts.length === 0) return null;
+    const attempts: Tdx2dbAttemptTiming[] = [];
+    for (const raw of parsed.attempts) {
+      const a = raw as Record<string, unknown>;
+      const attempt = Number(a.attempt);
+      const durationSec = Number(a.durationSec);
+      const exitCode = Number(a.exitCode);
+      if (!Number.isFinite(attempt) || !Number.isFinite(durationSec) || !Number.isFinite(exitCode))
+        return null;
+      attempts.push({
+        attempt,
+        startedAt: String(a.startedAt ?? ''),
+        finishedAt: String(a.finishedAt ?? ''),
+        durationSec,
+        exitCode,
+      });
+    }
+    return {
+      startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : undefined,
+      finishedAt: typeof parsed.finishedAt === 'string' ? parsed.finishedAt : null,
+      attempts,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 把逐次尝试耗时并入 systemd 口径结论（T168）。
+ * 仅当状态文件与本轮 startedAt 相差 ≤120s 时才采信，避免读到上一轮残留文件。
+ */
+export function enrichStatusWithAttemptTiming(
+  status: Tdx2dbRunStatus,
+  timing: Tdx2dbRunTiming | null,
+): Tdx2dbRunStatus {
+  if (!timing || timing.attempts.length === 0 || !status.startedAt || !timing.startedAt) return status;
+  const driftMs = Math.abs(Date.parse(timing.startedAt) - Date.parse(status.startedAt));
+  if (!Number.isFinite(driftMs) || driftMs > 120_000) return status;
+  const attemptTotalSec = timing.attempts.reduce((sum, a) => sum + a.durationSec, 0);
+  return {
+    ...status,
+    firstAttemptDurationSec: timing.attempts[0].durationSec,
+    attempts: timing.attempts.length,
+    retryOverheadSec:
+      status.durationSec !== undefined ? Math.max(0, status.durationSec - attemptTotalSec) : undefined,
+  };
+}
+
+function readRunTimingFile(): Tdx2dbRunTiming | null {
+  const file = process.env.TDX2DB_RUN_STATUS_FILE ?? '/opt/invol/IA_Prod/.tdx2db-run-status.json';
+  try {
+    return parseTdx2dbRunTiming(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
 /** 读取 17:00 tdx2db.service 的最近一次执行结果（不写日志） */
 export async function readTdx2dbRunStatus(opts: ReadTdx2dbStatusOptions = {}): Promise<Tdx2dbRunStatus> {
   const exec = (opts.exec ?? (execFileAsync as unknown as ExecFn)) as ExecFn;
@@ -175,7 +257,10 @@ export async function readTdx2dbRunStatus(opts: ReadTdx2dbStatusOptions = {}): P
       ],
       { timeout: opts.timeoutMs ?? 10_000 },
     );
-    return classifyTdx2dbStatus(parseSystemctlShow(stdout), now);
+    return enrichStatusWithAttemptTiming(
+      classifyTdx2dbStatus(parseSystemctlShow(stdout), now),
+      readRunTimingFile(),
+    );
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     return {
@@ -214,6 +299,9 @@ export async function reportTdx2dbRunOutcome(opts: ReadTdx2dbStatusOptions = {})
       started_at: status.startedAt,
       finished_at: status.finishedAt,
       duration_s: status.durationSec,
+      first_attempt_duration_s: status.firstAttemptDurationSec,
+      attempts: status.attempts,
+      retry_overhead_s: status.retryOverheadSec,
     }),
   });
 

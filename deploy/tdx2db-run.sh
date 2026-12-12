@@ -13,6 +13,8 @@
 #   TDX2DB_ATTEMPTS          默认 2（首次 + 1 次重试）
 #   TDX2DB_RETRY_DELAY_SEC   默认 300（秒）
 #   TDX2DB_ATTEMPT_TIMEOUT_SEC 默认 1800（单次尝试上限，避免一次挂起吃掉重试预算）
+#   TDX2DB_RUN_STATUS_FILE   默认 /opt/invol/IA_Prod/.tdx2db-run-status.json
+#                            （T168：逐次尝试耗时落盘，供 Node 拆分首跑/重试耗时，C8 阈值不变）
 #
 # 退出码：任一次成功 → 0；全部失败 → 1（由 systemd 标记 failed，Node 17:01 归集并告警）。
 set -u
@@ -37,6 +39,39 @@ case "$ATTEMPT_TIMEOUT_SEC" in
 esac
 [ "$ATTEMPT_TIMEOUT_SEC" -ge 1 ] || ATTEMPT_TIMEOUT_SEC=1800
 
+STATUS_FILE="${TDX2DB_RUN_STATUS_FILE:-/opt/invol/IA_Prod/.tdx2db-run-status.json}"
+RUN_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+ATTEMPTS_JSON="[]"
+
+write_run_status() {
+    status_tmp="${STATUS_FILE}.tmp.$$"
+    status_finished="$1"
+    if [ -n "$status_finished" ]; then
+        finished_json="\"$status_finished\""
+    else
+        finished_json="null"
+    fi
+    mkdir -p "$(dirname "$STATUS_FILE")" 2>/dev/null || return 0
+    printf '{"startedAt":"%s","finishedAt":%s,"attempts":%s,"updatedAt":"%s"}\n' \
+        "$RUN_STARTED_AT" "$finished_json" "$ATTEMPTS_JSON" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        > "$status_tmp" 2>/dev/null || return 0
+    mv "$status_tmp" "$STATUS_FILE" 2>/dev/null || return 0
+}
+
+append_attempt_json() {
+    attempt_no="$1"
+    attempt_started="$2"
+    attempt_finished="$3"
+    attempt_duration="$4"
+    attempt_rc="$5"
+    entry="{\"attempt\":${attempt_no},\"startedAt\":\"${attempt_started}\",\"finishedAt\":\"${attempt_finished}\",\"durationSec\":${attempt_duration},\"exitCode\":${attempt_rc}}"
+    if [ "$attempt_no" -eq 1 ]; then
+        ATTEMPTS_JSON="[${entry}]"
+    else
+        ATTEMPTS_JSON="$(printf %s "$ATTEMPTS_JSON" | sed 's/\]$//'),${entry}]"
+    fi
+}
+
 run_once() {
     if command -v timeout >/dev/null 2>&1; then
         timeout --signal=TERM --kill-after=30 "$ATTEMPT_TIMEOUT_SEC" \
@@ -47,14 +82,23 @@ run_once() {
 }
 
 echo "[tdx2db-run] 开始：最多 ${ATTEMPTS} 次尝试，单次上限 ${ATTEMPT_TIMEOUT_SEC}s，失败间隔 ${DELAY_SEC}s"
+write_run_status ""
 
 attempt=1
 while [ "$attempt" -le "$ATTEMPTS" ]; do
     echo "[tdx2db-run] 第 ${attempt}/${ATTEMPTS} 次执行"
+    attempt_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    attempt_started_epoch="$(date +%s)"
     run_once
     rc=$?
+    attempt_finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    attempt_finished_epoch="$(date +%s)"
+    attempt_duration=$((attempt_finished_epoch - attempt_started_epoch))
+    append_attempt_json "$attempt" "$attempt_started_at" "$attempt_finished_at" "$attempt_duration" "$rc"
+    write_run_status ""
     if [ "$rc" -eq 0 ]; then
         echo "[tdx2db-run] 第 ${attempt} 次成功"
+        write_run_status "$attempt_finished_at"
         exit 0
     fi
     echo "[tdx2db-run] 第 ${attempt} 次失败（exit=${rc}）" >&2
@@ -66,4 +110,5 @@ while [ "$attempt" -le "$ATTEMPTS" ]; do
 done
 
 echo "[tdx2db-run] 全部 ${ATTEMPTS} 次尝试均失败" >&2
+write_run_status "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 exit 1

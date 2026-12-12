@@ -15,6 +15,8 @@ import {
   readTdx2dbRunStatus,
   reportTdx2dbRunOutcome,
   queryLatestTdx2dbTiming,
+  parseTdx2dbRunTiming,
+  enrichStatusWithAttemptTiming,
 } from '../../src/services/quoteUpdateStatus.js';
 
 const NOW = Date.parse('2026-10-23T17:01:00Z');
@@ -218,5 +220,117 @@ describe('T105 行情更新结果归集', () => {
     expect(row).not.toBeNull();
     expect(JSON.parse(row!.detail!).duration_s).toBe(40);
     expect(queryLatestTdx2dbTiming('2026-10-24')).toBeNull();
+  });
+
+  it('T168 parseTdx2dbRunTiming 解析逐次尝试，损坏内容返回 null', () => {
+    const timing = parseTdx2dbRunTiming(
+      JSON.stringify({
+        startedAt: '2026-10-23T17:00:02Z',
+        finishedAt: '2026-10-23T17:00:42Z',
+        attempts: [
+          {
+            attempt: 1,
+            startedAt: '2026-10-23T17:00:02Z',
+            finishedAt: '2026-10-23T17:00:12Z',
+            durationSec: 10,
+            exitCode: 1,
+          },
+          {
+            attempt: 2,
+            startedAt: '2026-10-23T17:00:17Z',
+            finishedAt: '2026-10-23T17:00:37Z',
+            durationSec: 20,
+            exitCode: 0,
+          },
+        ],
+      }),
+    );
+    expect(timing?.attempts).toHaveLength(2);
+    expect(timing?.attempts[0].durationSec).toBe(10);
+    expect(parseTdx2dbRunTiming('not json')).toBeNull();
+    expect(parseTdx2dbRunTiming(JSON.stringify({ attempts: [] }))).toBeNull();
+    expect(parseTdx2dbRunTiming(JSON.stringify({ attempts: [{ attempt: 1 }] }))).toBeNull();
+  });
+
+  it('T168 enrich 只采信与本轮开始时间接近的状态文件，并算出首跑/次数/重试间隔', () => {
+    const status = classifyTdx2dbStatus(parseSystemctlShow(show()), NOW);
+    const timing = parseTdx2dbRunTiming(
+      JSON.stringify({
+        startedAt: '2026-10-23T17:00:02Z',
+        attempts: [
+          {
+            attempt: 1,
+            startedAt: '2026-10-23T17:00:02Z',
+            finishedAt: '2026-10-23T17:00:12Z',
+            durationSec: 10,
+            exitCode: 1,
+          },
+          {
+            attempt: 2,
+            startedAt: '2026-10-23T17:00:17Z',
+            finishedAt: '2026-10-23T17:00:37Z',
+            durationSec: 20,
+            exitCode: 0,
+          },
+        ],
+      }),
+    );
+    const enriched = enrichStatusWithAttemptTiming(status, timing);
+    expect(enriched.firstAttemptDurationSec).toBe(10);
+    expect(enriched.attempts).toBe(2);
+    expect(enriched.retryOverheadSec).toBe(10); // 总40 − (10+20)
+
+    const stale = parseTdx2dbRunTiming(
+      JSON.stringify({
+        startedAt: '2026-10-22T17:00:02Z',
+        attempts: [
+          {
+            attempt: 1,
+            startedAt: '2026-10-22T17:00:02Z',
+            finishedAt: '2026-10-22T17:00:12Z',
+            durationSec: 10,
+            exitCode: 0,
+          },
+        ],
+      }),
+    );
+    expect(enrichStatusWithAttemptTiming(status, stale).attempts).toBeUndefined();
+  });
+
+  it('T168 report detail 同时落总量与拆分字段（duration_s 口径不变）', async () => {
+    const timingFile = path.join(tmpDir, 'run-status.json');
+    fs.writeFileSync(
+      timingFile,
+      JSON.stringify({
+        startedAt: '2026-10-23T17:00:02Z',
+        attempts: [
+          {
+            attempt: 1,
+            startedAt: '2026-10-23T17:00:02Z',
+            finishedAt: '2026-10-23T17:00:12Z',
+            durationSec: 10,
+            exitCode: 1,
+          },
+          {
+            attempt: 2,
+            startedAt: '2026-10-23T17:00:17Z',
+            finishedAt: '2026-10-23T17:00:37Z',
+            durationSec: 20,
+            exitCode: 0,
+          },
+        ],
+      }),
+    );
+    process.env.TDX2DB_RUN_STATUS_FILE = timingFile;
+    try {
+      await reportTdx2dbRunOutcome({ now: NOW, exec: async () => ({ stdout: show(), stderr: '' }) });
+      const detail = JSON.parse(latestLog().detail!) as Record<string, unknown>;
+      expect(detail.duration_s).toBe(40);
+      expect(detail.first_attempt_duration_s).toBe(10);
+      expect(detail.attempts).toBe(2);
+      expect(detail.retry_overhead_s).toBe(10);
+    } finally {
+      delete process.env.TDX2DB_RUN_STATUS_FILE;
+    }
   });
 });
