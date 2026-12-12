@@ -255,8 +255,11 @@ describe('cron_sequence_trigger — 6 段 Fastify cron 的触发时刻与顺序�
     // 触发的是 tdx2db oneshot 服务（行情更新由 Go 二进制执行，Node 只读 DuckDB）
     expect(content).toMatch(/^Unit=tdx2db\.service$/m);
     const service = fs.readFileSync(path.join(REPO_ROOT, 'deploy', 'tdx2db.service'), 'utf-8');
-    // 17:00 段通过重试包装脚本执行；超时必须覆盖「2 次尝试 × 30min + 5min 间隔」
-    expect(service).toMatch(/^ExecStart=\/usr\/local\/bin\/tdx2db-run$/m);
+    // ADR-034：17:00 段由 quotes-update 统一入口执行（flock 包住 tdx2db + publish）；
+    // 重试仍由 tdx2db-run 负责，超时必须覆盖「2 次尝试 × 30min + 5min 间隔」。
+    expect(service).toMatch(/^ExecStart=\/usr\/local\/bin\/quotes-update$/m);
+    expect(service).toMatch(/^Environment=TDX2DB_DBURI=duckdb:\/\/\/opt\/invol\/IA_Prod\/quotes\.live\.duckdb$/m);
+    expect(service).toMatch(/^SuccessExitStatus=0 75$/m);
     expect(service).toMatch(/^TimeoutStartSec=4500$/m);
     expect(service).toMatch(/^Environment=TDX2DB_ATTEMPTS=2$/m);
     expect(service).toMatch(/^Environment=TDX2DB_RETRY_DELAY_SEC=300$/m);
@@ -264,6 +267,10 @@ describe('cron_sequence_trigger — 6 段 Fastify cron 的触发时刻与顺序�
     const wrapper = fs.readFileSync(path.join(REPO_ROOT, 'deploy', 'tdx2db-run.sh'), 'utf-8');
     expect(wrapper).toMatch(/cron --dburi/);
     expect(wrapper).toMatch(/TDX2DB_ATTEMPT_TIMEOUT_SEC/);
+    const update = fs.readFileSync(path.join(REPO_ROOT, 'deploy', 'quotes-update'), 'utf-8');
+    expect(update).toMatch(/flock -n 9/);
+    expect(update).toMatch(/tdx2db-run/);
+    expect(update).toMatch(/quotes-publish/);
   });
 
   it('cron_sequence_trigger: 6 段 Fastify cron 的注册顺序 = 17:01 校验 / 17:02 信号 / 17:03 除权 / 17:04 纸面日更 / 17:05 备份 / 17:15 模拟回测', () => {
