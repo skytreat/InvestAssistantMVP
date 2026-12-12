@@ -304,7 +304,7 @@ export function startDuckDBGenerationWatcher(pollMs = 1_000): void {
     const token = readGenerationToken();
     if (token === s.generationToken) return;
     s.generationToken = token;
-    if (token !== null) void closeDuckDBInstance();
+    if (token !== null) closeDuckDBInstance().catch(() => {});
   }, pollMs);
   s.generationWatcher.unref?.();
 }
