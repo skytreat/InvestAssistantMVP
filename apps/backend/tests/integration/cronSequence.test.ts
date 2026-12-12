@@ -258,7 +258,9 @@ describe('cron_sequence_trigger — 6 段 Fastify cron 的触发时刻与顺序�
     // ADR-034：17:00 段由 quotes-update 统一入口执行（flock 包住 tdx2db + publish）；
     // 重试仍由 tdx2db-run 负责，超时必须覆盖「2 次尝试 × 30min + 5min 间隔」。
     expect(service).toMatch(/^ExecStart=\/usr\/local\/bin\/quotes-update$/m);
-    expect(service).toMatch(/^Environment=TDX2DB_DBURI=duckdb:\/\/\/opt\/invol\/IA_Prod\/quotes\.live\.duckdb$/m);
+    expect(service).toMatch(
+      /^Environment=TDX2DB_DBURI=duckdb:\/\/\/opt\/invol\/IA_Prod\/quotes\.live\.duckdb$/m,
+    );
     expect(service).toMatch(/^SuccessExitStatus=0 75$/m);
     expect(service).toMatch(/^TimeoutStartSec=4500$/m);
     expect(service).toMatch(/^Environment=TDX2DB_ATTEMPTS=2$/m);
