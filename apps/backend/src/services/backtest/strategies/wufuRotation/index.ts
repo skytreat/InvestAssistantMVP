@@ -91,11 +91,16 @@ export const WUFU_ROTATION_DEFAULTS: WufuRotationParams = {
   expandLookback: false,
 };
 
-/** wufu-rotation 的执行层默认值（不影响 `DEFAULT_TRADE_RULES` 的其它调用方）。 */
+/**
+ * wufu-rotation 的执行层默认值（不影响 `DEFAULT_TRADE_RULES` 的其它调用方）。
+ * minCommission/lotSize 显式写出（SDD_v3 §11.3），不靠继承全局缺省——全局缺省变更时本策略口径不漂移。
+ */
 export const WUFU_ROTATION_DEFAULT_TRADE_RULES: Readonly<TradeRules> = Object.freeze({
   ...DEFAULT_TRADE_RULES,
   commissionRate: 0.00006,
+  minCommission: 5,
   slippageRate: 0.0015,
+  lotSize: 100,
 });
 
 /** 参数 schema（沿用 `pluginEngine.ParamField`） */

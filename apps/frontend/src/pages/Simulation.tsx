@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client';
 import { isOkEnvelope } from '../api/envelope';
 import { extractErrorMessage } from '../api/errors';
@@ -28,6 +28,8 @@ interface SimulationProfile {
   label: string;
   startDate: string;
   initialCash: number;
+  /** profile 配置参数（种子费率等）；已运行后以后端 run.rules 为实际生效口径 */
+  params?: Record<string, unknown>;
   benchmarkSymbol: string;
   displayOrder: number;
   enabled: boolean;
@@ -50,6 +52,10 @@ interface BacktestRun {
   benchmarkSymbol: string;
   status: string;
   finishedAt: string | null;
+  /** 本轮回测实际生效的交易规则（含 commissionRate/minCommission/slippageRate） */
+  rules?: Record<string, unknown>;
+  /** 本轮策略参数（审计用） */
+  params?: Record<string, unknown>;
 }
 
 interface SimulationListItem {
@@ -77,6 +83,35 @@ interface SimulationTrade {
   reason: string;
 }
 
+interface SimulationRoundTrip {
+  seq: number;
+  symbol: string;
+  openDate: string;
+  closeDate: string;
+  qty: number;
+  pnl: number;
+  returnPct: number;
+  exitReason: string;
+  proceeds: number;
+}
+
+interface SimulationSkipped {
+  seq: number;
+  date: string;
+  symbol: string;
+  side: string;
+  qty: number;
+  reason: string;
+}
+
+interface SimulationAttribution {
+  bucketType: string;
+  bucketKey: string;
+  contributionPct: number;
+  pnl: number;
+  tradeCount: number;
+}
+
 interface SimulationDetail {
   latestQuoteDate: string | null;
   profile: SimulationProfile;
@@ -84,9 +119,9 @@ interface SimulationDetail {
   metrics: Record<string, unknown>;
   equity: SimulationEquityPoint[];
   trades: SimulationTrade[];
-  roundTrips: Array<{ seq: number; symbol: string; openDate: string; closeDate: string; pnl: number }>;
-  skipped: Array<{ seq: number; date: string; symbol: string; reason: string }>;
-  attribution: Array<{ bucketType: string; bucketKey: string; contributionPct: number }>;
+  roundTrips: SimulationRoundTrip[];
+  skipped: SimulationSkipped[];
+  attribution: SimulationAttribution[];
 }
 
 const STATUS_LABEL: Record<SimulationStatus, string> = {
@@ -134,6 +169,40 @@ function money(value: number | null | undefined): string {
 function ratio(value: number | null | undefined, digits = 2): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
   return value.toFixed(digits);
+}
+
+/** 费率展示：0.0001 → 「万1（0.0100%）」 */
+function rateLabel(rate: number | null): string {
+  if (rate === null) return '—';
+  return `万${(rate * 10000).toFixed(2).replace(/\.?0+$/, '')}（${pct(rate, 4)}）`;
+}
+
+/** YYYY-MM-DD → UTC 毫秒；手动拆分年月日，避免 Date.parse 对仅日期字符串的隐式时区行为 */
+function ymdToUtcMs(date: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const ms = Date.UTC(year, month - 1, day);
+  const d = new Date(ms);
+  // 校验回滚（如 2023-02-31 会溢出到 3 月）——非法日期按 null 处理
+  if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return null;
+  return ms;
+}
+
+function holdingDays(openDate: string, closeDate: string): number | null {
+  const open = ymdToUtcMs(openDate);
+  const close = ymdToUtcMs(closeDate);
+  if (open === null || close === null) return null;
+  return Math.round((close - open) / 86_400_000);
+}
+
+/** 按 key 分组计数（调仓原因 / 跳过原因分布；降序） */
+function countBy<T>(rows: T[], keyOf: (row: T) => string): Array<{ key: string; count: number }> {
+  const counts = new Map<string, number>();
+  for (const row of rows) counts.set(keyOf(row), (counts.get(keyOf(row)) ?? 0) + 1);
+  return Array.from(counts, ([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count);
 }
 
 function parseMonthlyReturns(metrics: Record<string, unknown>): Array<{ month: string; returnPct: number }> {
@@ -384,7 +453,8 @@ function TradeTable({ rows }: { rows: SimulationTrade[] }) {
             <th style={thStyle}>方向</th>
             <th style={thStyle}>数量</th>
             <th style={thStyle}>价格</th>
-            <th style={thStyle}>费用</th>
+            <th style={thStyle}>佣金</th>
+            <th style={thStyle}>滑点成本</th>
             <th style={thStyle}>原因</th>
           </tr>
         </thead>
@@ -400,7 +470,8 @@ function TradeTable({ rows }: { rows: SimulationTrade[] }) {
               </td>
               <td style={tdStyle}>{money(trade.qty)}</td>
               <td style={tdStyle}>{trade.price.toFixed(4)}</td>
-              <td style={tdStyle}>{money(trade.fee + trade.slippageCost)}</td>
+              <td style={tdStyle}>{money(trade.fee)}</td>
+              <td style={tdStyle}>{money(trade.slippageCost)}</td>
               <td style={{ ...tdStyle, maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {trade.reason || '—'}
               </td>
@@ -408,7 +479,7 @@ function TradeTable({ rows }: { rows: SimulationTrade[] }) {
           ))}
           {recent.length === 0 && (
             <tr>
-              <td colSpan={7} style={{ ...tdStyle, color: COLORS.textMuted }}>
+              <td colSpan={8} style={{ ...tdStyle, color: COLORS.textMuted }}>
                 暂无成交记录
               </td>
             </tr>
@@ -420,6 +491,246 @@ function TradeTable({ rows }: { rows: SimulationTrade[] }) {
           仅展示最近 50 条（共 {rows.length} 条）
         </div>
       )}
+    </div>
+  );
+}
+
+const subsectionTitleStyle: React.CSSProperties = {
+  fontWeight: 600,
+  fontSize: TYPO.smallSize,
+  marginBottom: SPACING.gapBase,
+};
+
+/** 原因分布小字行（成交原因 / 跳过原因） */
+function ReasonLine({ label, rows }: { label: string; rows: Array<{ key: string; count: number }> }) {
+  if (rows.length === 0) return null;
+  return (
+    <div style={{ fontSize: TYPO.captionSize, color: COLORS.textSecondary, marginBottom: SPACING.gapBase }}>
+      {label}：
+      {rows.map((r, i) => (
+        <span key={r.key}>
+          {i > 0 ? ' · ' : ''}
+          {r.key} ×{r.count}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * 费率口径与实际摩擦。
+ *
+ * 口径来源（重要）：已运行取本轮回测实际生效的 `run.rules`（引擎落库的规则快照）；
+ * 未运行才回落 profile.params。页面**不**展示种子期望值冒充实际值 ——
+ * 例如历史 profile.params 为空时五福实际跑的是引擎缺省万1/¥5/万1，必须如实呈现。
+ */
+function FeeAndFriction({
+  profile,
+  run,
+  trades,
+}: {
+  profile: SimulationProfile;
+  run: BacktestRun | null;
+  trades: SimulationTrade[];
+}) {
+  const source = run?.rules ?? profile.params ?? {};
+  const commissionRate = num(source, 'commissionRate');
+  const minCommission = num(source, 'minCommission');
+  const slippageRate = num(source, 'slippageRate') ?? num(source, 'slippage');
+  const stampDutyRate = num(source, 'stampDutyRate');
+  const transferFeeRate = num(source, 'transferFeeRate');
+
+  const totalFee = trades.reduce((sum, t) => sum + (Number.isFinite(t.fee) ? t.fee : 0), 0);
+  const totalSlippage = trades.reduce(
+    (sum, t) => sum + (Number.isFinite(t.slippageCost) ? t.slippageCost : 0),
+    0,
+  );
+  const turnover = trades.reduce((sum, t) => sum + t.qty * t.price, 0);
+  const initialCash = run?.initialCash ?? profile.initialCash;
+  const totalFriction = totalFee + totalSlippage;
+
+  const cards: Array<{ label: string; value: string }> = [
+    { label: '佣金率', value: rateLabel(commissionRate) },
+    {
+      label: '最低佣金',
+      value: minCommission === null ? '—' : `¥${money(minCommission)}/笔`,
+    },
+    { label: '滑点率', value: slippageRate === null ? '—' : pct(slippageRate, 4) },
+    {
+      label: '印花税',
+      value: stampDutyRate === null ? '—' : stampDutyRate === 0 ? '免' : pct(stampDutyRate, 4),
+    },
+    {
+      label: '过户费',
+      value: transferFeeRate === null ? '—' : transferFeeRate === 0 ? '免' : pct(transferFeeRate, 4),
+    },
+  ];
+  if (trades.length > 0) {
+    cards.push(
+      { label: '累计佣金', value: money(totalFee) },
+      { label: '累计滑点成本', value: money(totalSlippage) },
+      { label: '累计成交额', value: money(turnover) },
+      {
+        label: '总摩擦占初始资金',
+        value: pct(initialCash > 0 ? totalFriction / initialCash : null),
+      },
+      {
+        label: '实际滑点占比',
+        value: pct(turnover > 0 ? totalSlippage / turnover : null, 4),
+      },
+    );
+  }
+
+  return (
+    <div style={{ marginTop: SPACING.gapLoose }}>
+      <div style={cardTitleStyle}>
+        费率口径与实际摩擦{run ? '（本轮实际生效）' : '（配置口径，尚未运行）'}
+      </div>
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(112px, 1fr))',
+          gap: SPACING.gapBase,
+        }}
+      >
+        {cards.map((c) => (
+          <MetricCard key={c.label} label={c.label} value={c.value} />
+        ))}
+      </div>
+      <p style={{ fontSize: TYPO.captionSize, color: COLORS.textMuted, margin: `${SPACING.gapBase}px 0 0` }}>
+        累计佣金/滑点为本轮全区间（自 {profile.startDate}
+        ）成交汇总；滑点为成交价偏离基准价的成本（买入上调、卖出下调），与佣金单列。
+      </p>
+    </div>
+  );
+}
+
+/** 完整回合（开仓→平仓）最近 50 条 */
+function RoundTripTable({ rows }: { rows: SimulationRoundTrip[] }) {
+  const recent = rows.slice(-50).reverse();
+  return (
+    <div>
+      <div style={subsectionTitleStyle}>
+        完整回合（开仓→平仓）{rows.length > 0 ? `：最近 ${recent.length} 条（共 ${rows.length} 条）` : ''}
+      </div>
+      {rows.length === 0 ? (
+        <p style={{ color: COLORS.textMuted, fontSize: TYPO.captionSize }}>暂无完整回合</p>
+      ) : (
+        <div style={{ overflowX: 'auto', minWidth: 0 }}>
+          <table style={{ ...tableStyle, fontSize: TYPO.captionSize }}>
+            <thead>
+              <tr>
+                <th style={thStyle}>标的</th>
+                <th style={thStyle}>开仓</th>
+                <th style={thStyle}>平仓</th>
+                <th style={thStyle}>持有(天)</th>
+                <th style={thStyle}>数量</th>
+                <th style={thStyle}>已实现盈亏</th>
+                <th style={thStyle}>收益率</th>
+                <th style={thStyle}>平仓原因</th>
+              </tr>
+            </thead>
+            <tbody>
+              {recent.map((rt) => (
+                <tr key={rt.seq}>
+                  <td style={tdStyle}>
+                    <AssetLink assetCode={rt.symbol} variant="inline" />
+                  </td>
+                  <td style={tdStyle}>{rt.openDate}</td>
+                  <td style={tdStyle}>{rt.closeDate}</td>
+                  <td style={tdStyle}>{holdingDays(rt.openDate, rt.closeDate) ?? '—'}</td>
+                  <td style={tdStyle}>{money(rt.qty)}</td>
+                  <td style={{ ...tdStyle, color: rt.pnl >= 0 ? COLORS.textSuccess : COLORS.danger }}>
+                    {money(rt.pnl)}
+                  </td>
+                  <td style={{ ...tdStyle, color: rt.returnPct >= 0 ? COLORS.textSuccess : COLORS.danger }}>
+                    {pct(rt.returnPct)}
+                  </td>
+                  <td style={tdStyle}>{rt.exitReason || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 被跳过的调仓单（涨跌停/停牌/现金不足等）：原因分布 + 最近 20 条 */
+function SkippedView({ rows }: { rows: SimulationSkipped[] }) {
+  if (rows.length === 0) return null;
+  const recent = rows.slice(-20).reverse();
+  return (
+    <div style={{ marginTop: SPACING.gapLoose }}>
+      <div style={subsectionTitleStyle}>跳过调仓（共 {rows.length} 条）</div>
+      <ReasonLine label="原因分布" rows={countBy(rows, (r) => r.reason)} />
+      <div style={{ overflowX: 'auto', minWidth: 0 }}>
+        <table style={{ ...tableStyle, fontSize: TYPO.captionSize }}>
+          <thead>
+            <tr>
+              <th style={thStyle}>日期</th>
+              <th style={thStyle}>标的</th>
+              <th style={thStyle}>方向</th>
+              <th style={thStyle}>数量</th>
+              <th style={thStyle}>跳过原因</th>
+            </tr>
+          </thead>
+          <tbody>
+            {recent.map((row) => (
+              <tr key={row.seq}>
+                <td style={tdStyle}>{row.date}</td>
+                <td style={tdStyle}>
+                  <AssetLink assetCode={row.symbol} variant="inline" />
+                </td>
+                <td style={tdStyle}>{row.side === 'buy' ? '买入' : '卖出'}</td>
+                <td style={tdStyle}>{money(row.qty)}</td>
+                <td style={tdStyle}>{row.reason || '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/** 标的贡献归因（attribution 中 bucketType=symbol，按 |PnL| 取前 10） */
+function AttributionView({ rows }: { rows: SimulationAttribution[] }) {
+  const bySymbol = rows
+    .filter((r) => r.bucketType === 'symbol')
+    .sort((a, b) => Math.abs(b.pnl) - Math.abs(a.pnl))
+    .slice(0, 10);
+  if (bySymbol.length === 0) return null;
+  return (
+    <div style={{ marginTop: SPACING.gapLoose }}>
+      <div style={subsectionTitleStyle}>标的贡献（按实现盈亏绝对额 Top {bySymbol.length}）</div>
+      <div style={{ overflowX: 'auto', minWidth: 0 }}>
+        <table style={{ ...tableStyle, fontSize: TYPO.captionSize }}>
+          <thead>
+            <tr>
+              <th style={thStyle}>标的</th>
+              <th style={thStyle}>贡献盈亏</th>
+              <th style={thStyle}>贡献占比</th>
+              <th style={thStyle}>回合数</th>
+            </tr>
+          </thead>
+          <tbody>
+            {bySymbol.map((row) => (
+              <tr key={row.bucketKey}>
+                <td style={tdStyle}>
+                  <AssetLink assetCode={row.bucketKey} variant="inline" />
+                </td>
+                <td style={{ ...tdStyle, color: row.pnl >= 0 ? COLORS.textSuccess : COLORS.danger }}>
+                  {money(row.pnl)}
+                </td>
+                <td style={tdStyle}>{pct(row.contributionPct)}</td>
+                <td style={tdStyle}>{row.tradeCount}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -439,6 +750,12 @@ export default function Simulation() {
     message: string;
   } | null>(null);
 
+  // 详情内存缓存：结果每日仅在日更/手动触发时变化（见后端 ETag 版本字段），
+  // 版本签名未变时选中切换/轮询直接复用，不再全量重下载数百 KB 响应。
+  const itemsRef = useRef<SimulationListItem[]>([]);
+  const latestQuoteDateRef = useRef<string | null>(null);
+  const detailCacheRef = useRef(new Map<string, { sig: string; detail: SimulationDetail }>());
+
   const loadList = useCallback(async () => {
     try {
       const res = await api.get('/simulations');
@@ -448,6 +765,8 @@ export default function Simulation() {
       }
       const data = res.data.data as { latestQuoteDate: string | null; items: SimulationListItem[] };
       const list = data.items ?? [];
+      itemsRef.current = list;
+      latestQuoteDateRef.current = data.latestQuoteDate ?? null;
       setItems(list);
       setSelectedId((prev) => {
         if (prev && list.some((item) => item.profile.id === prev)) return prev;
@@ -460,13 +779,34 @@ export default function Simulation() {
   }, []);
 
   const loadDetail = useCallback(async (id: string) => {
+    // 版本签名取自最近一次列表快照；与缓存一致则直接复用（latestQuoteDate 变化也使签名失效）
+    const item = itemsRef.current.find((it) => it.profile.id === id);
+    const sig = item
+      ? [
+          item.profile.status,
+          item.profile.latestRunId ?? '',
+          item.profile.lastEndDate ?? '',
+          item.profile.lastFinishedAt ?? '',
+          item.profile.lastError ?? '',
+          latestQuoteDateRef.current ?? '',
+        ].join('|')
+      : null;
+    const cached = sig ? detailCacheRef.current.get(id) : undefined;
+    if (cached && cached.sig === sig) {
+      setDetail(cached.detail);
+      setError(null);
+      return;
+    }
     try {
-      const res = await api.get(`/simulations/${id}`);
+      // 详情响应数百 KB（全量净值/成交），弱网下可能超过全局 10s 超时——单独放宽到 60s
+      const res = await api.get(`/simulations/${id}`, { timeout: 60_000 });
       if (!isOkEnvelope(res.data)) {
         setError(String(res.data?.message ?? '加载模拟回测详情失败'));
         return;
       }
-      setDetail(res.data.data as SimulationDetail);
+      const fresh = res.data.data as SimulationDetail;
+      if (sig) detailCacheRef.current.set(id, { sig, detail: fresh });
+      setDetail(fresh);
       setError(null);
     } catch (e) {
       setError(extractErrorMessage(e, '加载模拟回测详情失败'));
@@ -493,9 +833,12 @@ export default function Simulation() {
   const running = items.some((item) => item.profile.status === 'running');
   useEffect(() => {
     if (!running) return undefined;
+    // 先刷新列表拿到新版本签名，再按签名决定是否重拉详情（未变时缓存直接命中、零下载）
     const timer = setInterval(() => {
-      void loadList();
-      if (selectedId) void loadDetail(selectedId);
+      void (async () => {
+        await loadList();
+        if (selectedId) await loadDetail(selectedId);
+      })();
     }, 5000);
     return () => clearInterval(timer);
   }, [running, selectedId, loadList, loadDetail]);
@@ -546,6 +889,15 @@ export default function Simulation() {
     const winRate = num(metrics, 'winRate');
     const exposure = num(metrics, 'averageExposure');
     const roundTrips = num(metrics, 'closedRoundTrips');
+    const sortino = num(metrics, 'sortinoRatio');
+    const volatility = num(metrics, 'annualizedVolatility');
+    const alpha = num(metrics, 'alphaAnnualized');
+    const beta = num(metrics, 'beta');
+    const profitLoss = num(metrics, 'profitLossRatio');
+    const avgHoldingDays = num(metrics, 'averageHoldingDays');
+    const turnover = num(metrics, 'turnoverAnnualized');
+    const finalEquity = num(metrics, 'finalEquity');
+    const maxDrawdownAmount = num(metrics, 'maxDrawdownAmount');
     return [
       { label: '累计收益', value: pct(cumulative), tone: toneOf(cumulative) },
       { label: '年化收益', value: pct(cagr), tone: toneOf(cagr) },
@@ -555,6 +907,18 @@ export default function Simulation() {
       { label: '胜率', value: pct(winRate) },
       { label: '平均仓位', value: pct(exposure) },
       { label: '完整回合', value: roundTrips === null ? '—' : String(roundTrips) },
+      { label: '索提诺', value: ratio(sortino) },
+      { label: '年化波动', value: pct(volatility) },
+      { label: '年化Alpha', value: pct(alpha), tone: toneOf(alpha) },
+      { label: 'Beta', value: ratio(beta) },
+      { label: '盈亏比', value: profitLoss === null ? '—' : `${ratio(profitLoss)}（平均盈利/平均亏损）` },
+      {
+        label: '平均持仓',
+        value: avgHoldingDays === null ? '—' : `${ratio(avgHoldingDays, 1)} 天`,
+      },
+      { label: '年换手', value: turnover === null ? '—' : `${ratio(turnover, 1)}×` },
+      { label: '期末净值', value: money(finalEquity) },
+      { label: '最大回撤金额', value: money(maxDrawdownAmount) },
     ];
   }, [detail]);
 
@@ -732,7 +1096,12 @@ export default function Simulation() {
             {isAdmin && (
               <div style={{ display: 'flex', alignItems: 'center', gap: SPACING.gapBase, flexWrap: 'wrap' }}>
                 <label style={{ fontSize: TYPO.captionSize, color: COLORS.textSecondary }}>
-                  <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />{' '}
+                  <input
+                    type="checkbox"
+                    checked={force}
+                    disabled={triggering || detail.profile.status === 'running'}
+                    onChange={(e) => setForce(e.target.checked)}
+                  />{' '}
                   强制重跑
                 </label>
                 <button
@@ -791,6 +1160,8 @@ export default function Simulation() {
                 ))}
               </div>
 
+              <FeeAndFriction profile={detail.profile} run={detail.run} trades={detail.trades} />
+
               <div style={{ marginTop: SPACING.gapLoose }}>
                 <div style={cardTitleStyle}>净值与回撤</div>
                 <PerformanceChart key={detail.run.runId} points={detail.equity} />
@@ -803,9 +1174,18 @@ export default function Simulation() {
 
               <div style={{ marginTop: SPACING.gapLoose }}>
                 <div style={cardTitleStyle}>
-                  成交记录{detail.skipped.length > 0 ? `（跳过 ${detail.skipped.length} 条）` : ''}
+                  调仓细节{detail.skipped.length > 0 ? `（跳过 ${detail.skipped.length} 条）` : ''}
                 </div>
+                <div style={subsectionTitleStyle}>
+                  成交记录{detail.trades.length > 50 ? `：最近 50 条（共 ${detail.trades.length} 条）` : ''}
+                </div>
+                <ReasonLine label="成交原因分布" rows={countBy(detail.trades, (t) => t.reason || '—')} />
                 <TradeTable rows={detail.trades} />
+                <div style={{ marginTop: SPACING.gapLoose }}>
+                  <RoundTripTable rows={detail.roundTrips} />
+                </div>
+                <SkippedView rows={detail.skipped} />
+                <AttributionView rows={detail.attribution} />
               </div>
             </>
           )}

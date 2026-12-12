@@ -488,7 +488,11 @@ export class BacktestStore {
   /**
    * 确保内置 profile 存在；并对空 `latest_run_id` 回填最近一次成功 run。
    *
-   * 幂等：已存在 profile 不覆盖（用户可能已调整参数 / 起点）。
+   * 幂等语义（2026-12-12 owner 决定）：种子托管字段 `initial_cash` / `params_json`
+   * 对**存量**内置 profile 也同步到种子值——否则早期部署的 profile 永远停留在旧种子
+   * （如 params={}、10 万），费率/资金基线与代码内置口径不一致。当前 profile 仅内置、
+   * 不可编辑（INV-S9-10），不存在用户已调整参数被覆盖的问题；若将来开放编辑须先修订此处。
+   * 其余字段（status/latest_run_id/enabled/起点/基准等）一律不动，不静默启用已禁用 profile。
    */
   seedSimulationProfiles(seeds: readonly SimulationProfileSeed[] = DEFAULT_SIMULATION_PROFILES): void {
     const now = new Date().toISOString();
@@ -498,6 +502,15 @@ export class BacktestStore {
          universe_mode, benchmark_symbol, risk_free_rate, run_id, display_order, enabled,
          status, created_at, updated_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'idle', ?, ?)`,
+    );
+    // 存量同步：仅当与种子值不一致时更新种子托管字段（幂等，重复 seed 不再写库）。
+    // ⚠️ 本同步**无条件覆盖** initial_cash/params_json 的现值（含手工改过的值）——
+    // 当前 profile 仅内置不可编辑（INV-S9-10）前提下成立；若将来开放后台/CLI 编辑，
+    // 必须先移除本同步或引入 user_modified 标志，否则用户配置会在启动 seed 时被静默重置。
+    const syncSeedParams = this.db.prepare(
+      `UPDATE simulation_profile
+          SET initial_cash = ?, params_json = ?, updated_at = ?
+        WHERE id = ? AND (initial_cash != ? OR params_json != ?)`,
     );
     const backfill = this.db.prepare(
       `UPDATE simulation_profile
@@ -515,6 +528,7 @@ export class BacktestStore {
 
     const tx = this.db.transaction(() => {
       for (const seed of seeds) {
+        const paramsJson = JSON.stringify(seed.params ?? {});
         insert.run(
           seed.id,
           seed.strategyId,
@@ -522,7 +536,7 @@ export class BacktestStore {
           seed.label,
           seed.startDate,
           seed.initialCash,
-          JSON.stringify(seed.params ?? {}),
+          paramsJson,
           seed.universeMode,
           seed.benchmarkSymbol,
           seed.riskFreeRate ?? 0,
@@ -531,6 +545,7 @@ export class BacktestStore {
           now,
           now,
         );
+        syncSeedParams.run(seed.initialCash, paramsJson, now, seed.id, seed.initialCash, paramsJson);
         const latest = latestRun.get(seed.strategyId) as
           | {
               run_id: string;
@@ -659,12 +674,12 @@ export class BacktestStore {
            FROM bt_equity WHERE run_id = ? ORDER BY date`,
       )
       .all(runId) as BacktestEquityRowRaw[];
-    const trades = this.db
+    const tradeRows = this.db
       .prepare(
         `SELECT seq, date, symbol, side, qty, price, fee, slippage_cost, reason
            FROM bt_trade WHERE run_id = ? ORDER BY seq`,
       )
-      .all(runId) as BacktestTradeRow[];
+      .all(runId) as BacktestTradeRowRaw[];
     const roundTrips = this.db
       .prepare(
         `SELECT seq, symbol, open_date, close_date, qty, pnl, return_pct, exit_reason, proceeds
@@ -697,7 +712,19 @@ export class BacktestStore {
         drawdownRatio: r.drawdown_ratio,
         exposure: r.exposure,
       })),
-      trades,
+      // bt_trade 列名是 slippage_cost，接口契约是 slippageCost —— 必须显式映射，
+      // 否则前端读 trades[].slippageCost 为 undefined（费用列显示 —）。
+      trades: tradeRows.map((r) => ({
+        seq: r.seq,
+        date: r.date,
+        symbol: r.symbol,
+        side: r.side,
+        qty: r.qty,
+        price: r.price,
+        fee: r.fee,
+        slippageCost: r.slippage_cost,
+        reason: r.reason,
+      })),
       roundTrips: roundTrips.map((r) => ({
         seq: r.seq,
         symbol: r.symbol,
@@ -1021,6 +1048,18 @@ interface BacktestEquityRowRaw {
   benchmark_stale: number;
   drawdown_ratio: number;
   exposure: number;
+}
+
+interface BacktestTradeRowRaw {
+  seq: number;
+  date: string;
+  symbol: string;
+  side: string;
+  qty: number;
+  price: number;
+  fee: number;
+  slippage_cost: number;
+  reason: string;
 }
 
 interface BacktestRoundTripRowRaw {

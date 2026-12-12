@@ -115,6 +115,64 @@ describe('列表与详情', () => {
   });
 });
 
+describe('ETag 条件请求（结果每日一更，未变化回 304）', () => {
+  it('列表/详情带 ETag，If-None-Match 命中回 304 空 body', async () => {
+    const list1 = await bundle.app.inject({ method: 'GET', url: '/api/simulations', headers: auth() });
+    expect(list1.statusCode).toBe(200);
+    const listETag = list1.headers.etag as string;
+    expect(listETag).toMatch(/^W\/"[0-9a-f]+"$/);
+    expect(list1.headers['cache-control']).toContain('private');
+
+    const list2 = await bundle.app.inject({
+      method: 'GET',
+      url: '/api/simulations',
+      headers: { ...auth(), 'if-none-match': listETag },
+    });
+    expect(list2.statusCode).toBe(304);
+    expect(list2.body).toBe('');
+
+    const detail1 = await bundle.app.inject({
+      method: 'GET',
+      url: '/api/simulations/dualmomentum',
+      headers: auth(),
+    });
+    expect(detail1.statusCode).toBe(200);
+    const detailETag = detail1.headers.etag as string;
+    const detail2 = await bundle.app.inject({
+      method: 'GET',
+      url: '/api/simulations/dualmomentum',
+      headers: { ...auth(), 'if-none-match': detailETag },
+    });
+    expect(detail2.statusCode).toBe(304);
+    expect(detail2.body).toBe('');
+  });
+
+  it('profile 版本变化（状态流转）后旧 ETag 失效，返回 200', async () => {
+    const before = await bundle.app.inject({
+      method: 'GET',
+      url: '/api/simulations/dualmomentum',
+      headers: auth(),
+    });
+    const oldETag = before.headers.etag as string;
+
+    const store = new BacktestStore(process.env.BACKTEST_DB_PATH!);
+    try {
+      store.markSimulationProfileRunning('dualmomentum');
+    } finally {
+      store.close();
+    }
+
+    const after = await bundle.app.inject({
+      method: 'GET',
+      url: '/api/simulations/dualmomentum',
+      headers: { ...auth(), 'if-none-match': oldETag },
+    });
+    expect(after.statusCode).toBe(200);
+    expect(after.headers.etag).not.toBe(oldETag);
+    expect(JSON.parse(after.body).data.profile.status).toBe('running');
+  });
+});
+
 describe('手动触发', () => {
   it('未知策略 404', async () => {
     quoteDateRef.value = '2026-01-05';

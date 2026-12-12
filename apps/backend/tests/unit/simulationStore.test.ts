@@ -2,7 +2,8 @@
  * 模拟回测 profile 持久层 —— 种子幂等 / 状态机 / 中断恢复。
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { BacktestStore } from '../../src/services/backtest/store/backtestDb.js';
+import { BacktestStore, DEFAULT_SIMULATION_PROFILES } from '../../src/services/backtest/store/backtestDb.js';
+import type { BacktestResult } from '../../src/services/backtest/engine.js';
 
 let store: BacktestStore;
 
@@ -38,7 +39,36 @@ describe('simulation_profile 种子', () => {
     });
   });
 
-  it('重复 seed 幂等：不覆盖用户改动', () => {
+  it('存量遗留行（params={} / 10 万）同步种子参数与初始资金，且不重置运行状态', () => {
+    const legacySeed = { ...DEFAULT_SIMULATION_PROFILES[0], initialCash: 100_000, params: {} };
+    store.seedSimulationProfiles([legacySeed]);
+    store.markSimulationProfileSuccess('wufu-rotation', {
+      runId: 'sim-wufu-rotation',
+      endDate: '2026-01-05',
+      strategyVersion: '5.2.0-m3',
+    });
+
+    store.seedSimulationProfiles();
+
+    const synced = store.getSimulationProfile('wufu-rotation');
+    expect(synced?.initialCash).toBe(500_000);
+    expect(synced?.params).toEqual({
+      commissionRate: 0.00006,
+      minCommission: 0.2,
+      slippageRate: 0.0015,
+    });
+    // 运行状态不被同步重置
+    expect(synced?.status).toBe('success');
+    expect(synced?.latestRunId).toBe('sim-wufu-rotation');
+    expect(synced?.lastEndDate).toBe('2026-01-05');
+
+    // 幂等：再次 seed 不写库（updatedAt 不变）
+    const updatedAt = synced?.updatedAt;
+    store.seedSimulationProfiles();
+    expect(store.getSimulationProfile('wufu-rotation')?.updatedAt).toBe(updatedAt);
+  });
+
+  it('重复 seed 幂等：不覆盖运行状态（latest_run_id/版本）', () => {
     store.seedSimulationProfiles();
     store.markSimulationProfileSuccess('wufu-rotation', {
       runId: 'custom-run',
@@ -96,5 +126,73 @@ describe('run 读取', () => {
     store.seedSimulationProfiles();
     expect(store.getBacktestRunSummary('missing')).toBeNull();
     expect(store.getBacktestRunBundle('missing')).toBeNull();
+  });
+
+  it('bundle.trades 把 slippage_cost 映射为 slippageCost（前端契约）', () => {
+    const fakeResult = {
+      meta: {
+        strategyId: 'wufu-rotation',
+        strategyVersion: '5.2.0-m3',
+        strategyName: '五福轮动',
+        params: {},
+        start: '2023-01-03',
+        end: '2023-01-04',
+        initialCash: 100000,
+        universeMode: 'dynamic',
+        priceMode: 'open',
+        benchmarkSymbol: 'sh510300',
+        rules: {
+          commissionRate: 0.0001,
+          minCommission: 5,
+          slippageRate: 0.0001,
+          lotSize: 100,
+          minNotional: 10,
+          priceLimit: 0.1,
+          stampDutyRate: 0,
+          transferFeeRate: 0,
+        },
+        suspension: { missingBar: true, zeroVolume: true },
+      },
+      equity: [
+        {
+          date: '2023-01-03',
+          equity: 100000,
+          cash: 0,
+          riskMv: 100000,
+          cashMv: 0,
+          benchmarkClose: 3.949,
+          benchmarkStale: false,
+          drawdownRatio: 0,
+          exposure: 1,
+        },
+      ],
+      trades: [
+        {
+          date: '2023-01-03',
+          symbol: 'sz161725',
+          side: 'buy',
+          qty: 87200,
+          price: 1.146,
+          fee: 9.99,
+          slippageCost: 12.34,
+          reason: 'candidate-top',
+        },
+      ],
+      roundTrips: [],
+      dividends: [],
+      metrics: { cumulativeReturn: 0 },
+      decisions: [],
+      skipped: [],
+      warnings: [],
+      tradedNotional: 0,
+    } as unknown as BacktestResult;
+
+    const runId = store.writeRun(fakeResult, { runId: 'sim-wufu-rotation' });
+    const bundle = store.getBacktestRunBundle(runId);
+    expect(bundle).not.toBeNull();
+    expect(bundle!.trades).toHaveLength(1);
+    expect(bundle!.trades[0].slippageCost).toBeCloseTo(12.34);
+    expect(bundle!.trades[0].fee).toBeCloseTo(9.99);
+    expect(bundle!.run.rules).toMatchObject({ commissionRate: 0.0001, slippageRate: 0.0001 });
   });
 });
