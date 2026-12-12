@@ -308,22 +308,8 @@ async function _trySystemctl(): Promise<RerunResult | null> {
 }
 
 async function _tryDirectExec(): Promise<RerunResult | null> {
-  // 仅旧模式（直写 serve，与读者同文件）需要让锁；快照模式直写 live、读者读 serve，无需关 instance（ADR-034 T165）。
-  let releaseWriteWindow: (() => void) | null = null;
-  if (!isDuckDBSnapshotMode()) {
-    try {
-      releaseWriteWindow = await enterDuckDBWriteWindow();
-    } catch (err) {
-      writeSystemLog({
-        logType: 'tdx2db_update',
-        level: 'WARN',
-        message: '进入 DuckDB 写窗口失败，本次直连补跑中止',
-        detail: String(err).slice(0, 300),
-      });
-      return { status: 'FAIL', method: 'none', message: 'enter write window failed' };
-    }
-  }
-
+  // 写窗口由 rerunQuoteUpdate 在入口按模式统一进入（旧模式全链路让锁；
+  // 快照模式不进入，读者读 serve、更新写 live）。本函数不再单独进窗口，避免双重进入抛错。
   try {
     const { stdout, stderr } = await execFileAsync(TDX2DB_BIN, ['cron', '--dburi', resolveUpdateDbUri()], {
       timeout: RERUN_TIMEOUT_MS,
@@ -350,8 +336,6 @@ async function _tryDirectExec(): Promise<RerunResult | null> {
       detail: String(err?.stderr || err?.stdout || err).slice(0, 500),
     });
     return null;
-  } finally {
-    if (releaseWriteWindow) releaseWriteWindow();
   }
 }
 
@@ -375,15 +359,43 @@ export async function rerunQuoteUpdate(reason: string, opts: RerunOptions = {}):
     detail: `dburi=${resolveUpdateDbUri()}${opts.date ? ` date=${opts.date}` : ''}`,
   });
 
-  // ADR-034 T165：统一入口优先。quotes-update / systemctl 经 systemd 写 live 并由哨兵
-  // 协调读者（旧模式靠哨兵关 instance，快照模式读者本就不碰 live），不再在入口统一
-  // 让锁；仅旧模式且降级到直连 exec 时才在 _tryDirectExec 内进入写窗口。
+  // ADR-034 T165 + 旧模式回归修复：
+  // - 快照模式：更新写 live、读者读 serve，不同文件，不进写窗口（补跑期间查询不中断）；
+  // - 旧模式（未拆分）：quotes-update 回退直写 serve，且直连二进制执行不写哨兵，
+  //   若不在入口进写窗口，Fastify 持有的 serve instance 会挡住 tdx2db 文件锁。
+  //   故旧模式在整条降级链外层统一进写窗口（systemctl 路径有哨兵兜底，双重让锁无害）。
   // busy（锁被占用）是终态 FAIL：继续降级会重复触发同一写者或误报成功。
-  const result =
-    (await _tryQuotesUpdate()) ??
-    (shouldSkipSystemdRun() ? null : await _trySystemdRun()) ??
-    (await _trySystemctl()) ??
-    (await _tryDirectExec());
+  let releaseWriteWindow: (() => void) | null = null;
+  if (!isDuckDBSnapshotMode()) {
+    try {
+      releaseWriteWindow = await enterDuckDBWriteWindow();
+    } catch (err) {
+      writeSystemLog({
+        logType: 'tdx2db_update',
+        level: 'WARN',
+        message: '进入 DuckDB 写窗口失败，本次补跑中止',
+        detail: String(err).slice(0, 300),
+      });
+      return {
+        status: 'FAIL',
+        method: 'none',
+        message: 'enter write window failed',
+        effective: null,
+        before,
+      };
+    }
+  }
+
+  let result: RerunResult | null;
+  try {
+    result =
+      (await _tryQuotesUpdate()) ??
+      (shouldSkipSystemdRun() ? null : await _trySystemdRun()) ??
+      (await _trySystemctl()) ??
+      (await _tryDirectExec());
+  } finally {
+    if (releaseWriteWindow) releaseWriteWindow();
+  }
 
   if (result) {
     if (result.status === 'SUCCESS') {

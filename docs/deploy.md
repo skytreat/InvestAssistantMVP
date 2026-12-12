@@ -351,7 +351,7 @@ sudo journalctl -u caddy -f
 > （SQLite 的 `datetime('now','localtime')` 依赖它）。
 
 ```text
-17:00（北京时间）systemd timer -> tdx2db 增量更新 DuckDB（失败自动重试 1 次）
+17:00（北京时间）systemd timer -> quotes-update（flock → tdx2db 写 live 并失败自动重试 1 次 → publish 派生只读快照；未拆分时回退直写 serve）
 17:01（北京时间）Fastify cron -> 读取 tdx2db 结果并写 system_log，然后 C1-C12 数据校验
 17:02（北京时间）Fastify cron -> 插件信号生成（依赖 DuckDB）
 17:03（北京时间）Fastify cron -> 除权事件同步
@@ -360,10 +360,13 @@ sudo journalctl -u caddy -f
 17:15（北京时间）Fastify cron -> 模拟回测（串行跑启用 profile；子进程执行，不阻塞 API）
 ```
 
-Fastify 在 17:00 窗口内检测到哨兵后会释放 DuckDB 读连接；外部写完成后惰性重建。
-Node 自己触发补跑时走 `rerunQuoteUpdate()` 的主动让锁路径（ADR-012）。
+Fastify 在 17:00 窗口内的行为取决于模式：旧模式（未设 `QUOTES_SNAPSHOT_MODE`）下，
+检测到哨兵后会释放 DuckDB 读连接、窗口内查询返回 503，外部写完成后惰性重建；
+快照模式下读者只读 serve 快照，不碰 live，窗口内查询不中断（发布后经代际标记重开）。
+Node 自己触发补跑走 `rerunQuoteUpdate()`：统一入口为 `quotes-update`（与定时共享
+flock，忙碌返回 409）；旧模式下入口先进写窗口让锁，快照模式不进窗口（ADR-012/034）。
 
-> **等待写窗口**：17:01 校验会轮询 `.tdx2db-writing`，默认最长等待 **85 分钟**
+> **等待写窗口**：17:01 校验会轮询 `.tdx2db-writing`（哨兵缺失时回退 systemd 的 RUNNING 状态），默认最长等待 **85 分钟**
 > （`tdx2db.service` 的 `TimeoutStartSec=4500` = 75 分钟，覆盖「2 次尝试 × 30 分钟
 > + 5 分钟重试间隔 + ExecStartPre」，再留 10 分钟余量；可用
 > `TDX2DB_SENTINEL_WAIT_MS` 覆盖）。后续各段通过串行队列等待前一段完成，
@@ -403,7 +406,7 @@ GitHub Actions  schedule 18:00 UTC（次日 02:00 Asia/Shanghai）+ workflow_dis
   不能在 x86 runner 上构建后搬运 `node_modules`。
 - 仓库为 public，生产机 `git fetch` 无需额外凭证。
 - scheduled workflow 连续 60 天无仓库活动会被 GitHub 自动禁用，重新启用即可。
-- GitHub 的 cron 可能延迟数分钟，02:00（Asia/Shanghai）只是目标时刻。
+- GitHub 的 cron 是尽力而为，可能延迟数小时（实测 schedule run 晚点至次日上午 UTC 才创建），02:00（Asia/Shanghai）只是目标时刻；服务端窗口守卫只在工作日拦截，晚点到工作日 16:55–17:45 会被跳过，到周六则会直接部署。
 - SSH 断线不会中断部署：wrapper 用 `setsid` 把部署放进独立会话，Actions 侧可能显示失败，
   但服务端会继续完成；下一次 CD 因 `.deployed-sha` 相同而 no-op。
 - wrapper 日志：`/var/log/invest-deploy/<UTC 时间>-<sha7>.log`，部署结束后整段回传 Actions 日志。
