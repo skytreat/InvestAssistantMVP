@@ -27,6 +27,7 @@ import { registerPaperRoutes } from './paper.js';
 import { registerSimulationRoutes } from './simulation.js';
 import { extractToken, verifyToken } from '../services/auth.js';
 import { fail } from '../lib/envelope.js';
+import { registerGzipCompression } from '../lib/gzip.js';
 
 /**
  * 路由注册入口
@@ -69,6 +70,9 @@ const PUBLIC_ROUTES = new Set([
 ]);
 
 export async function registerRoutes(app: FastifyInstance) {
+  // 大 JSON 响应（如模拟回测详情）gzip 压缩——未压缩时弱网下载易超前端 10s 超时
+  registerGzipCompression(app);
+
   app.addHook('onRequest', async (request, reply) => {
     const url = request.raw.url?.split('?')[0] ?? '';
     if (!url.startsWith('/api/')) return;
