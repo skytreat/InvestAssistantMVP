@@ -129,10 +129,13 @@ GEN=/opt/invol/IA_Prod/.quotes-generation
 rm -f "$TMP"
 # 异常兜底：任何退出（成功/失败/中断）都清理半成品 TMP，避免残留被误用
 trap 'rm -f "$TMP"' EXIT
-# 1) 从 live 生成一致快照（VACUUM INTO 产出自包含、无 .wal 的干净文件）
-#    失败（含磁盘不足中途失败）→ 显式清理 TMP 并以非 0 退出
-duckdb "$LIVE" -c "VACUUM INTO '$TMP';" || { rm -f "$TMP"; exit 1; }
-#   或复用 @duckdb/node-api：READ_ONLY 打开 LIVE → run("VACUUM INTO '...'")
+# 1) 从 live 生成一致快照
+#    ⚠️ 2026-12-12 实测：当前 DuckDB（@duckdb/node-api 1.5.x）不支持 VACUUM INTO
+#    （Parser Error: syntax error at or near "INTO"），改用：
+#      READ_ONLY 打开 LIVE → ATTACH '$TMP' AS snap (READ_WRITE)
+#      → COPY FROM DATABASE <live> TO snap → DETACH snap
+#    实测会一并复制视图，DETACH 后无 .wal 残留。失败同样清理 TMP 并非 0 退出
+duckdb "$LIVE" -c "ATTACH '$TMP' AS snap (READ_WRITE); COPY FROM DATABASE <live> TO snap; DETACH snap;" || { rm -f "$TMP"; exit 1; }
 # 2) 发布前校验门（见 §4.4）；失败同样清理 TMP
 quotes-verify "$TMP" || { rm -f "$TMP"; exit 1; }
 # 3) 落盘，避免崩溃后 rename 指向未刷新数据
@@ -151,9 +154,9 @@ printf '%s %s\n' "$(date +%s%N)" "$$" > "$GEN"
 
 - **必须同文件系统**：跨挂载点的 `mv` 是「拷贝+删除」，不原子。
 - **禁止「先删旧再 mv」**：会产生 `SERVE` 不存在的空窗；要回滚版本用硬链接保留旧 inode。
-- **禁止裸 `cp` 替代 `VACUUM INTO`**：live 可能带 `.wal`，`cp` 会拷到不一致状态。
-- **必须清理目标旁残留 `.wal`**：读者只读不产 WAL，`VACUUM INTO` 产物也不带；若历史遗留 `quotes.duckdb.wal`，替换前删除。
-- **`VACUUM INTO` 失败/中断必须清理 TMP**：磁盘不足等中途失败会留下不完整文件；脚本须用 `trap 'rm -f "$TMP"' EXIT` 并在每条失败路径显式 `rm -f`，确保半成品不会被误 rename 或误用。
+- **禁止裸 `cp` 替代数据库级复制**：live 可能带 `.wal`，`cp` 会拷到不一致状态。
+- **必须清理目标旁残留 `.wal`**：读者只读不产 WAL，`COPY FROM DATABASE` 产物也不带；若历史遗留 `quotes.duckdb.wal`，替换前删除。
+- **复制失败/中断必须清理 TMP**：磁盘不足等中途失败会留下不完整文件；实现须在 finally 中 `rm -f "$TMP"`，确保半成品不会被误 rename 或误用。
 
 ### 4.3 读者重开
 

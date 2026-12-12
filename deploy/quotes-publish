@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# 行情快照发布（ADR-034，T162）。由 quotes-update 在 flock 内调用。
+set -euo pipefail
+
+APP_DIR="${QUOTES_APP_DIR:-/opt/invol/IA_Prod/app}"
+ENV_FILE="${QUOTES_ENV_FILE:-/opt/invol/IA_Prod/.env.local}"
+NODE_BIN="${NODE_BIN:-/usr/bin/node}"
+
+args=()
+if [ -f "$ENV_FILE" ]; then
+    args+=("--env-file=$ENV_FILE")
+fi
+
+exec "$NODE_BIN" "${args[@]}" "$APP_DIR/dist/cli/quotePublish.js" publish "$@"

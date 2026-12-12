@@ -9,7 +9,7 @@
 #
 # 环境变量（均可由 systemd unit 覆盖）：
 #   TDX2DB_BIN               默认 /usr/local/bin/tdx2db
-#   TDX2DB_DBURI             默认 duckdb:///opt/invol/IA_Prod/quotes.duckdb
+#   TDX2DB_DBURI             默认 duckdb:///opt/invol/IA_Prod/quotes.live.duckdb
 #   TDX2DB_ATTEMPTS          默认 2（首次 + 1 次重试）
 #   TDX2DB_RETRY_DELAY_SEC   默认 300（秒）
 #   TDX2DB_ATTEMPT_TIMEOUT_SEC 默认 1800（单次尝试上限，避免一次挂起吃掉重试预算）
@@ -18,7 +18,7 @@
 set -u
 
 TDX2DB_BIN="${TDX2DB_BIN:-/usr/local/bin/tdx2db}"
-TDX2DB_DBURI="${TDX2DB_DBURI:-duckdb:///opt/invol/IA_Prod/quotes.duckdb}"
+TDX2DB_DBURI="${TDX2DB_DBURI:-duckdb:///opt/invol/IA_Prod/quotes.live.duckdb}"
 ATTEMPTS="${TDX2DB_ATTEMPTS:-2}"
 DELAY_SEC="${TDX2DB_RETRY_DELAY_SEC:-300}"
 ATTEMPT_TIMEOUT_SEC="${TDX2DB_ATTEMPT_TIMEOUT_SEC:-1800}"
