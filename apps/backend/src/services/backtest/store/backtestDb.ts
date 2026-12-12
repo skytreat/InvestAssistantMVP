@@ -503,7 +503,10 @@ export class BacktestStore {
          status, created_at, updated_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'idle', ?, ?)`,
     );
-    // 存量同步：仅当与种子值不一致时更新种子托管字段（幂等，重复 seed 不再写库）
+    // 存量同步：仅当与种子值不一致时更新种子托管字段（幂等，重复 seed 不再写库）。
+    // ⚠️ 本同步**无条件覆盖** initial_cash/params_json 的现值（含手工改过的值）——
+    // 当前 profile 仅内置不可编辑（INV-S9-10）前提下成立；若将来开放后台/CLI 编辑，
+    // 必须先移除本同步或引入 user_modified 标志，否则用户配置会在启动 seed 时被静默重置。
     const syncSeedParams = this.db.prepare(
       `UPDATE simulation_profile
           SET initial_cash = ?, params_json = ?, updated_at = ?

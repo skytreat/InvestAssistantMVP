@@ -177,10 +177,24 @@ function rateLabel(rate: number | null): string {
   return `万${(rate * 10000).toFixed(2).replace(/\.?0+$/, '')}（${pct(rate, 4)}）`;
 }
 
+/** YYYY-MM-DD → UTC 毫秒；手动拆分年月日，避免 Date.parse 对仅日期字符串的隐式时区行为 */
+function ymdToUtcMs(date: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const ms = Date.UTC(year, month - 1, day);
+  const d = new Date(ms);
+  // 校验回滚（如 2023-02-31 会溢出到 3 月）——非法日期按 null 处理
+  if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return null;
+  return ms;
+}
+
 function holdingDays(openDate: string, closeDate: string): number | null {
-  const open = Date.parse(openDate);
-  const close = Date.parse(closeDate);
-  if (!Number.isFinite(open) || !Number.isFinite(close)) return null;
+  const open = ymdToUtcMs(openDate);
+  const close = ymdToUtcMs(closeDate);
+  if (open === null || close === null) return null;
   return Math.round((close - open) / 86_400_000);
 }
 
