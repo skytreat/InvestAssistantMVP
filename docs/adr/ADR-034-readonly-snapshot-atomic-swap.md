@@ -141,7 +141,7 @@ sync "$TMP"; sync "$(dirname "$TMP")"
 ln -f "$SERVE" "$SERVE.prev" 2>/dev/null || true
 # 5) 原子替换：单次 rename，SERVE 始终存在
 mv -f "$TMP" "$SERVE"
-chown invol:invol "$SERVE"; chmod 0640 "$SERVE"
+chown invol:invol "$SERVE"; chmod 0600 "$SERVE"
 # 6) （可选）按日保留深回滚快照：ln -f "$SERVE" "$SERVE.$(date +%F)"
 # 7) 写代际标记，通知读者重开
 printf '%s %s\n' "$(date +%s%N)" "$$" > "$GEN"
@@ -268,7 +268,7 @@ systemctl restart quack.service   # 或蓝绿切上游
 ## 6. 安全与权限
 
 - **物理只读隔离**：给远程 agent 的 Quack 指向快照，即使 token 泄漏也无法改生产 live。
-- **权限（ADR-009）**：`quotes.live.duckdb` 与快照均属 `invol`，快照 `0640`；目录属主精确 `chown`（**不用** `chown -R`）。
+- **权限（ADR-009）**：`quotes.live.duckdb` 与快照均属 `invol`，快照 `0600`；目录属主精确 `chown`（**不用** `chown -R`）。
 - **发布脚本以 root 或 invol 运行**：写文件后必须 `chown invol:invol`，否则读者打不开。
 - **不扩大攻击面**：不新增对外 HTTP 回调；MCP/Quack 只读访问走既有网络边界（127.0.0.1 + Caddy TLS + token）。
 
@@ -322,7 +322,7 @@ systemctl restart quack.service   # 或蓝绿切上游
 4. **重开**：写代际后，Fastify 在 ≤ 2×pollMs 内关闭旧 instance，下一次查询读到新 inode（可用 `PRAGMA database_size`/`max(date)` 断言）。
 5. **回滚**：注入坏快照 → 发布前校验失败不替换；发布后探测失败自动回退到 `.prev`，读者随之重开。
 6. **互斥**：两个 `quotes-update` 并发，后者立即失败返回「更新进行中」，且不产生第二个快照。
-7. **权限**：快照 `0640`、属主 `invol`；`invol` 可读、其他普通用户不可读。
+7. **权限**：快照 `0600`、属主 `invol`；`invol` 可读、其他普通用户不可读。
 8. **无 `.wal` 残留**：替换后 `SERVE.wal` 不存在。
 9. **告警**：任一 publish 失败路径都会落 `system_log` 并触发企业微信告警（沿用现有链路）。
 
@@ -350,7 +350,7 @@ systemctl restart quack.service   # 或蓝绿切上游
 | C1 | 快照保留深度 | **默认只留 `.prev`**；`QUOTES_SNAPSHOT_KEEP` 可调大（默认 1） |
 | C2 | 发布后自动回退 | **默认开启**，仅由**确定性结构探测**触发；C1-C12 一律只告警、不自动回退 |
 | D1 | C8 阈值（最近两周均值 30.3 分钟、7/11 天超 1200s） | **暂不改**；先拆分「首跑耗时 / 含重试总耗时」观测，再单独修订 ADR-023 |
-| D2 | 文件权限 | `invol:invol`、`0640`；远程 agent 只读快照 |
+| D2 | 文件权限 | `invol:invol`、`0600`；远程 agent 只读快照 |
 | D3 | 迁移与演练 | 分阶段（§11）；校验门 / 发布后探测 / 人工深回滚各演练一次并留档 |
 | D4 | Quack/MCP 网络与凭证 | 只读快照 + `127.0.0.1` + Caddy TLS + Bearer token，不裸露 |
 | D5 | `ExecStartPre sleep 5` | 阶段 2 随哨兵一起删除 |
