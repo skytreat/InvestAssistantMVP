@@ -68,6 +68,12 @@ export interface PublishOptions {
   prevPath?: string;
   generationPath?: string;
   verify?: VerifyOptions;
+  /** 发布后结构探测硬失败时是否自动回退 .prev（ADR-034 T166，CLI 默认开启） */
+  autoRevert?: boolean;
+  autoRevertStatePath?: string;
+  autoRevertCooldownMs?: number;
+  /** 发布后探测注入点（测试用）；缺省为与发布前相同的结构校验 */
+  postProbe?: (servePath: string) => Promise<VerifyResult>;
 }
 
 export interface RevertOptions {
@@ -385,6 +391,41 @@ function writeGeneration(
   return marker;
 }
 
+export function resolveAutoRevertStatePath(servePath: string): string {
+  return path.join(path.dirname(servePath), '.quotes-autorevert.json');
+}
+
+interface AutoRevertState {
+  lastAutoRevertAt: string;
+  reason: string;
+}
+
+function readAutoRevertState(statePath: string): AutoRevertState | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8')) as Partial<AutoRevertState>;
+    if (typeof parsed.lastAutoRevertAt === 'string') {
+      return { lastAutoRevertAt: parsed.lastAutoRevertAt, reason: String(parsed.reason ?? '') };
+    }
+  } catch {
+    // 无状态文件 / 内容损坏都视为从未回退
+  }
+  return null;
+}
+
+function writeAutoRevertState(statePath: string, state: AutoRevertState): void {
+  fs.mkdirSync(path.dirname(statePath), { recursive: true });
+  const tmp = `${statePath}.tmp-${process.pid}`;
+  const fd = fs.openSync(tmp, 'w', 0o600);
+  try {
+    fs.writeSync(fd, `${JSON.stringify(state)}\n`);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, statePath);
+  fsyncDir(path.dirname(statePath));
+}
+
 /**
  * 从 live 派生 serve 快照并原子替换。
  * 调用方必须持有 `flock .quotes.live.lock`（见 deploy/quotes-update），
@@ -434,6 +475,43 @@ export async function publishSnapshot(options: PublishOptions): Promise<PublishR
     fsyncDir(dir);
     fs.chmodSync(servePath, 0o600);
     fs.rmSync(`${servePath}.wal`, { force: true });
+
+    if (options.autoRevert) {
+      const runProbe = (): Promise<VerifyResult> =>
+        options.postProbe
+          ? options.postProbe(servePath)
+          : verifySnapshot(servePath, {
+              ...options.verify,
+              expectDate: options.verify?.expectDate ?? source.maxDate ?? undefined,
+            });
+      // 探测失败先重试一次（瞬时 IO 抖动不应触发回退）
+      let probe = await runProbe();
+      if (!probe.ok) probe = await runProbe();
+      if (!probe.ok) {
+        const failures = probe.checks
+          .filter((check) => !check.ok)
+          .map((check) => `${check.name}: ${check.detail}`)
+          .join('; ');
+        const statePath = path.resolve(options.autoRevertStatePath ?? resolveAutoRevertStatePath(servePath));
+        const cooldownMs = options.autoRevertCooldownMs ?? 60 * 60 * 1000;
+        const last = readAutoRevertState(statePath);
+        const withinCooldown = last !== null && Date.now() - Date.parse(last.lastAutoRevertAt) < cooldownMs;
+        if (fs.existsSync(prevPath) && !withinCooldown) {
+          await revertSnapshot({ servePath, prevPath, generationPath });
+          writeAutoRevertState(statePath, {
+            lastAutoRevertAt: new Date().toISOString(),
+            reason: failures,
+          });
+          throw new Error(`快照发布后结构探测失败，已自动回退到上一快照: ${failures}`);
+        }
+        if (withinCooldown && last !== null) {
+          throw new Error(
+            `快照发布后结构探测失败，且处于自动回退冷却期（上次 ${last.lastAutoRevertAt}），已保留现场待人工处理: ${failures}`,
+          );
+        }
+        throw new Error(`快照发布后结构探测失败（无上一快照可回退）: ${failures}`);
+      }
+    }
 
     const marker = writeGeneration(generationPath, {
       kind: 'publish',

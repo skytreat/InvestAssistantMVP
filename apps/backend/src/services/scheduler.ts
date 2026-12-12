@@ -22,7 +22,7 @@ import { runFullBackup } from './backup.js';
 import type { SystemLogType } from '../config/systemLogTypes.js';
 import { insertAssetStatSnapshots } from './assetStat.js';
 import { rerunQuoteUpdate } from './quoteRerun.js';
-import { reportTdx2dbRunOutcome, type Tdx2dbRunState } from './quoteUpdateStatus.js';
+import { readTdx2dbRunStatus, reportTdx2dbRunOutcome, type Tdx2dbRunState } from './quoteUpdateStatus.js';
 import { syncSymbolDict } from './symbolDict.js';
 import { sendWecomAlert } from './alert.js';
 import { PaperStore } from './paper/store.js';
@@ -50,21 +50,32 @@ export const CRON_TIMEZONE = 'Asia/Shanghai';
 const DEFAULT_QUOTE_UPDATE_WAIT_MS = 85 * 60_000;
 
 /**
- * 轮询哨兵直到 tdx2db 写窗口结束。
+ * 轮询哨兵（缺失时回退 systemd 状态）直到 tdx2db 写窗口结束。
  * @param onWait 首次检测到写窗口时的回调（用于写「等待中」日志）
  * @returns ready=true 表示可以安全读取 DuckDB；waitMs 用于超时文案
  */
 async function waitForQuoteUpdateWindow(onWait?: () => void): Promise<{ ready: boolean; waitMs: number }> {
   const waitMs = Number(process.env.TDX2DB_SENTINEL_WAIT_MS ?? DEFAULT_QUOTE_UPDATE_WAIT_MS);
   const pollMs = Number(process.env.TDX2DB_SENTINEL_POLL_MS ?? 1_000);
-  if (!isDuckDBWriteSentinelPresent()) return { ready: true, waitMs };
+  // 阶段 1 仍以哨兵为主信号；哨兵缺失时回退到 systemd 状态（T167 预备：
+  // ExecStart/Post 期间 ActiveState 覆盖更新+发布，哨兵删掉后语义不变）。
+  const activelyUpdating = async (): Promise<boolean> => {
+    if (isDuckDBWriteSentinelPresent()) return true;
+    try {
+      return (await readTdx2dbRunStatus({ timeoutMs: 2_000 })).state === 'RUNNING';
+    } catch {
+      return false;
+    }
+  };
+
+  if (!(await activelyUpdating())) return { ready: true, waitMs };
 
   onWait?.();
   const start = Date.now();
-  while (isDuckDBWriteSentinelPresent() && Date.now() - start < waitMs) {
+  while ((await activelyUpdating()) && Date.now() - start < waitMs) {
     await new Promise((r) => setTimeout(r, pollMs));
   }
-  return { ready: !isDuckDBWriteSentinelPresent(), waitMs };
+  return { ready: !(await activelyUpdating()), waitMs };
 }
 
 /**

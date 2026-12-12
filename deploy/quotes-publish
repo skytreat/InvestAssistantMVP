@@ -11,4 +11,15 @@ if [ -f "$ENV_FILE" ]; then
     args+=("--env-file=$ENV_FILE")
 fi
 
-exec "$NODE_BIN" "${args[@]}" "$APP_DIR/dist/cli/quotePublish.js" publish "$@"
+"$NODE_BIN" "${args[@]}" "$APP_DIR/dist/cli/quotePublish.js" publish "$@"
+publish_rc=$?
+
+# T164：Quack 已打开旧 inode 时 rename 不切换句柄；可选在发布成功后重启。
+# 默认关闭（QUOTES_RESTART_QUACK=1 才尝试），且 best-effort：无权限/无服务只告警不失败。
+if [ "$publish_rc" -eq 0 ] && [ "${QUOTES_RESTART_QUACK:-0}" = "1" ]; then
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet quack.service 2>/dev/null; then
+        systemctl restart quack.service 2>/dev/null || echo "[quotes-publish] quack.service 重启失败（best-effort，继续）" >&2
+    fi
+fi
+
+exit "$publish_rc"

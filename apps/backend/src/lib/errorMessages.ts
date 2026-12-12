@@ -20,6 +20,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   INTERNAL_ERROR: '服务内部错误',
   DB_UNAVAILABLE: '数据库不可用',
   EXTERNAL_SOURCE_UNAVAILABLE: '外部行情源暂不可用',
+  QUOTE_UPDATE_IN_PROGRESS: '行情更新进行中，请稍后再试',
 
   // ── 扩展码（SDD §4.3 扩展小节）──
   PLUGIN_NOT_FOUND: '插件不存在',

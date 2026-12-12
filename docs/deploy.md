@@ -94,8 +94,13 @@ sudo TDX2DB_VERSION=v2026.8.12 TDX2DB_SHA256=<sha256> bash deploy/deploy.sh
     ├── secrets/             # 敏感文件（700 invol）
     ├── frontend/dist/       # Caddy 静态根
     ├── frontend/dist.old/   # 上一版本前端
-    ├── quotes.duckdb        # tdx2db 写入，Fastify 只读
-    ├── .tdx2db-writing      # tdx2db 写窗口哨兵（运行中存在）
+    ├── quotes.duckdb        # 只读快照（Fastify/插件/C1-C12 读取；ADR-034）
+    ├── quotes.live.duckdb   # tdx2db 唯一写入目标（读者不打开）
+    ├── quotes.duckdb.prev   # 上一版快照（硬链接，保留一份）
+    ├── .quotes-generation   # 快照代际标记（读者据此重开）
+    ├── .quotes.live.lock    # quotes-update 写者互斥锁（flock）
+    ├── .tdx2db-run-status.json # 逐次尝试耗时（T168，C8 拆分观测）
+    ├── .tdx2db-writing      # tdx2db 写窗口哨兵（运行中存在；阶段 2 删除）
     ├── .deployed-sha        # 最近一次成功部署的 commit（CD 幂等标记）
     └── .env.local           # 生产环境变量（600 invol）
 ```
@@ -121,6 +126,14 @@ BACKUP_DIR=/opt/invol/IA_Prod/backup
 # 可选
 # PLUGIN_ALLOWED_PATH=/opt/invol/IA_Prod/plugins/strategies
 # TDX2DB_WRITE_SENTINEL=/opt/invol/IA_Prod/.tdx2db-writing
+# ADR-034 快照模式（完成 live 拆分并验证后置 1；置 1 后读者不再随写窗口 503）
+# QUOTES_SNAPSHOT_MODE=1
+# TDX2DB_DBURI=duckdb:///opt/invol/IA_Prod/quotes.live.duckdb
+# DUCKDB_GENERATION_FILE=/opt/invol/IA_Prod/.quotes-generation
+# 发布后结构探测自动回退（默认 structural；off 关闭）
+# QUOTES_AUTO_REVERT_ON=structural
+# 发布成功后 best-effort 重启 quack.service（默认关闭）
+# QUOTES_RESTART_QUACK=0
 # ENABLE_QUOTE_BACKUP=false
 # LOG_LEVEL=info
 
@@ -242,9 +255,10 @@ sudo journalctl -u tdx2db.service -f
 `tdx2db.service` 在写库前后创建/删除 `/opt/invol/IA_Prod/.tdx2db-writing`；
 `ExecStopPost` 在 tdx2db 失败时也会清理哨兵，避免 Fastify 永久等待写窗口。
 
-**失败自动重试**：`tdx2db.service` 的 `ExecStart` 是 `/usr/local/bin/tdx2db-run`
-（源文件 `deploy/tdx2db-run.sh`），默认 **2 次尝试、间隔 300 秒**。重试在同一个
-ExecStart 内完成 ⇒ 哨兵在整个重试期间持续存在，17:01 的 Node 校验会等到最终一次
+**失败自动重试**：`tdx2db.service` 的 `ExecStart` 是 `/usr/local/bin/quotes-update`
+（内部 `flock` → `tdx2db-run` 写 live → `quotes-publish` 派生只读快照；锁被占用以
+75 退出视为跳过）。`tdx2db-run`（源文件 `deploy/tdx2db-run.sh`）默认 **2 次尝试、
+间隔 300 秒**。重试在同一个 ExecStart 内完成 ⇒ 哨兵在整个重试期间持续存在，17:01 的 Node 校验会等到最终一次
 尝试结束；重试成功则当天的信号/除权/备份继续执行，两次都失败才写
 `tdx2db_update/ERROR` 并推送企业微信。可在 unit 中调整：
 
@@ -256,6 +270,40 @@ Environment=TDX2DB_ATTEMPT_TIMEOUT_SEC=1800 # 单次尝试上限，超时按失�
 
 > ⚠️ 不要改用 systemd 的 `Restart=on-failure`：它在 `RestartSec` 期间会先删哨兵，
 > Node 可能把「等待重启」误判为本轮已结束而跳过当天链路（ADR-031）。
+
+### 行情快照发布与回滚（ADR-034）
+
+读写分离后，发布链路固定为：tdx2db 只写 `quotes.live.duckdb` →
+`quotes-publish` 同目录生成临时快照（`COPY FROM DATABASE`）→ 结构门校验
+（能打开、无 `.wal`、必需表/视图、`max(date)` 与源一致、关键表非空、最新日无重复）
+→ 硬链接保留 `quotes.duckdb.prev` → 原子 `rename` → 写 `.quotes-generation`。
+权限统一 `invol:invol` `0600`（ADR-009）。发布后还会再探测一遍 serve：
+仅确定性结构硬失败才自动回退 `.prev`（`QUOTES_AUTO_REVERT_ON=structural`，
+默认开；1 小时冷却防反复回退），C1-C12 一律不触发回退。
+
+首次拆分（停掉 Fastify 与 timer 后执行，保留完整历史、不空库重建）：
+
+```bash
+sudo systemctl stop invest-assistant.service
+sudo systemctl stop tdx2db-update.timer
+sudo -u invol /usr/local/bin/quotes-migrate --source /opt/invol/IA_Prod/quotes.duckdb
+# 在 .env.local 置 QUOTES_SNAPSHOT_MODE=1 后重启后端并恢复 timer
+```
+
+未拆分（live 不存在）时 `quotes-update` 自动退化为旧模式直写 serve，不发布快照；
+拆分完成后自动进入读写分离。手动补跑（管理端）同样走 `quotes-update`，
+锁被占用返回 HTTP 409「行情更新进行中」。
+
+人工回滚（任意时刻，回到上一版快照）：
+
+```bash
+sudo -u invol /usr/bin/node /opt/invol/IA_Prod/app/dist/cli/quotePublish.js revert
+```
+
+回滚演练（隔离目录，勿在生产直接注入坏快照）：用临时 live/serve 目录跑一次
+`publish`，再人为让发布后探测失败，确认自动回退到 `.prev` 且代际标记为 `revert`；
+然后执行人工 `revert` 再确认一次。三条路径（校验门拦截 / 发布后自动回退 / 人工回滚）
+均有单测覆盖（`quoteSnapshot.test.ts`）。
 
 ### 企业微信失败告警
 

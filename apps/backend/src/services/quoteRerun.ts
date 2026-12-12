@@ -1,7 +1,14 @@
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import { writeSystemLog } from './logger.js';
-import { enterDuckDBWriteWindow, queryDuckDB } from '../db/duckdb.js';
+import {
+  enterDuckDBWriteWindow,
+  isDuckDBSnapshotMode,
+  queryDuckDB,
+  resolveDuckDBPath,
+} from '../db/duckdb.js';
 
 /**
  * 行情更新补跑（G3a — SDD §5.1 Step 3；触发条件已按 ADR-018 收窄）
@@ -14,11 +21,12 @@ import { enterDuckDBWriteWindow, queryDuckDB } from '../db/duckdb.js';
  * 每次补跑（含管理员手动触发）会在前后各取一次当日行情指纹，
  * 用 `effective` 明确回答「这次补跑到底有没有改动数据」，避免日志撒谎。
  *
- * 实现方式对齐 SDD §5.1 Step 3：systemd-run --wait 同步等 exit_code（超时 5 分钟）。
+ * 实现方式对齐 SDD §5.1 Step 3 + ADR-034 T165：统一走 quotes-update（flock 互斥）。
  * 降级顺序：
- *   1. systemd-run --wait（服务器 systemd 环境，最准）
- *   2. systemctl start tdx2db.service（无 systemd-run 权限时，异步 + 轮询）
- *   3. 直接 exec tdx2db 二进制（本地开发 / 无 systemd 环境）
+ *   1. quotes-update（二进制存在时；与 17:00 定时共享 flock，退出 75 表示更新中）
+ *   2. systemd-run --wait（服务器 systemd 环境，最准）
+ *   3. systemctl start tdx2db.service（无 systemd-run 权限时，异步 + 轮询）
+ *   4. 直接 exec tdx2db 二进制（本地开发 / 无 systemd 环境）
  * 三种都不可用（本地开发没装 tdx2db）→ 返回 SKIP，不抛错、不阻塞主流程
  *
  * ⚠️ 只调外部 Go 二进制，Node 侧仍对 DuckDB 只有 SELECT 权限（AGENTS.md 硬约束）
@@ -43,8 +51,25 @@ function shouldSkipSystemdRun(): boolean {
   return (process.env.TDX2DB_SKIP_SYSTEMD_RUN ?? '1') === '1';
 }
 
-/** DuckDB URI（与 deploy/tdx2db.service 保持一致） */
-const DUCKDB_URI = process.env.TDX2DB_DBURI ?? `duckdb:///${process.env.DUCKDB_PATH ?? 'data/quotes.duckdb'}`;
+/** quotes-update 入口路径（调用时读 env，便于测试指向可执行桩） */
+function resolveQuotesUpdateBin(): string {
+  return process.env.QUOTES_UPDATE_BIN ?? '/usr/local/bin/quotes-update';
+}
+
+/**
+ * 更新目标 DuckDB URI（调用时求值）。
+ * - 显式 TDX2DB_DBURI 优先（生产 systemd unit 指向 live）；
+ * - 快照模式且未显式设置时写 live（读者读 serve，不能直写 serve）；
+ * - 旧模式写 serve（与 deploy 前行为一致）。
+ */
+function resolveUpdateDbUri(): string {
+  if (process.env.TDX2DB_DBURI) return process.env.TDX2DB_DBURI;
+  const servePath = resolveDuckDBPath();
+  if (isDuckDBSnapshotMode()) {
+    return `duckdb:///${path.join(path.dirname(servePath), 'quotes.live.duckdb')}`;
+  }
+  return `duckdb:///${servePath}`;
+}
 
 export interface RerunOptions {
   /** 补跑针对的交易日；提供时会在补跑前后各取一次当日行情指纹（ADR-018） */
@@ -63,9 +88,11 @@ export interface QuoteFingerprint {
 
 export interface RerunResult {
   status: 'SUCCESS' | 'FAIL' | 'SKIP';
-  method: 'systemd-run' | 'systemctl' | 'exec' | 'none';
+  method: 'quotes-update' | 'systemd-run' | 'systemctl' | 'exec' | 'none';
   exitCode?: number;
   message: string;
+  /** quotes-update 退出 75（另一写者持锁）时为 true，上层映射为 HTTP 409 */
+  busy?: boolean;
   /** true=数据有变化；false=空跑/已是最新；null=未采集（未传 date 或查询失败） */
   effective?: boolean | null;
   before?: QuoteFingerprint | null;
@@ -135,7 +162,7 @@ async function _trySystemdRun(): Promise<RerunResult | null> {
   try {
     const { stdout, stderr } = await execFileAsync(
       'systemd-run',
-      ['--wait', '--quiet', '--collect', 'tdx2db', 'cron', '--dburi', DUCKDB_URI],
+      ['--wait', '--quiet', '--collect', 'tdx2db', 'cron', '--dburi', resolveUpdateDbUri()],
       { timeout: RERUN_TIMEOUT_MS },
     );
     const text = `${stdout}${stderr}`.trim();
@@ -155,6 +182,76 @@ async function _trySystemdRun(): Promise<RerunResult | null> {
       detail: String(err?.stderr || err?.stdout || err).slice(0, 500),
     });
     return null;
+  }
+}
+
+/**
+ * 统一入口：quotes-update（flock 包住 tdx2db 写 live + publish 派生 serve）。
+ *
+ * - 二进制不存在（未部署）→ 返回 null，降级到下一级；
+ * - 退出 75 → 另一写者（定时或并发补跑）持锁，返回 busy FAIL（不降级，避免假成功）；
+ * - 其他非 0 → FAIL 终态（tdx2db 已实际失败，再换通道重试只会重复跑）；
+ * - 成功 → SUCCESS，后续指纹在 serve 快照上采集（快照已由 publish 更新）。
+ */
+async function _tryQuotesUpdate(): Promise<RerunResult | null> {
+  const bin = resolveQuotesUpdateBin();
+  if (!fs.existsSync(bin)) return null;
+  try {
+    const { stdout, stderr } = await execFileAsync(bin, [], {
+      timeout: RERUN_SYSTEMCTL_TIMEOUT_MS,
+    });
+    const text = `${stdout}${stderr}`.trim();
+    writeSystemLog({
+      logType: 'tdx2db_update',
+      level: 'SUCCESS',
+      message: 'tdx2db 补跑 exit_code=0（quotes-update）',
+      detail: text.slice(0, 500) || undefined,
+    });
+    return {
+      status: 'SUCCESS',
+      method: 'quotes-update',
+      exitCode: 0,
+      message: text || 'quotes-update 补跑成功',
+    };
+  } catch (err: any) {
+    const code = err?.code;
+    // 二进制刚被删除等竞态仍按不可用降级
+    if (code === 'ENOENT') {
+      writeSystemLog({
+        logType: 'tdx2db_update',
+        level: 'INFO',
+        message: 'quotes-update 不可用，降级到下一通道',
+        detail: String(err?.stderr || err?.stdout || err).slice(0, 500),
+      });
+      return null;
+    }
+    if (code === 75) {
+      writeSystemLog({
+        logType: 'tdx2db_update',
+        level: 'WARN',
+        message: '行情更新进行中（quotes-update 锁被占用），本次补跑跳过',
+        detail: String(err?.stderr || err?.stdout || err).slice(0, 500),
+      });
+      return {
+        status: 'FAIL',
+        method: 'quotes-update',
+        exitCode: 75,
+        busy: true,
+        message: '行情更新进行中，请稍后再试',
+      };
+    }
+    writeSystemLog({
+      logType: 'tdx2db_update',
+      level: 'ERROR',
+      message: 'quotes-update 补跑失败',
+      detail: String(err?.stderr || err?.stdout || err).slice(0, 500),
+    });
+    return {
+      status: 'FAIL',
+      method: 'quotes-update',
+      exitCode: typeof code === 'number' ? code : undefined,
+      message: String(err?.stderr || err?.stdout || err).slice(0, 300),
+    };
   }
 }
 
@@ -211,8 +308,24 @@ async function _trySystemctl(): Promise<RerunResult | null> {
 }
 
 async function _tryDirectExec(): Promise<RerunResult | null> {
+  // 仅旧模式（直写 serve，与读者同文件）需要让锁；快照模式直写 live、读者读 serve，无需关 instance（ADR-034 T165）。
+  let releaseWriteWindow: (() => void) | null = null;
+  if (!isDuckDBSnapshotMode()) {
+    try {
+      releaseWriteWindow = await enterDuckDBWriteWindow();
+    } catch (err) {
+      writeSystemLog({
+        logType: 'tdx2db_update',
+        level: 'WARN',
+        message: '进入 DuckDB 写窗口失败，本次直连补跑中止',
+        detail: String(err).slice(0, 300),
+      });
+      return { status: 'FAIL', method: 'none', message: 'enter write window failed' };
+    }
+  }
+
   try {
-    const { stdout, stderr } = await execFileAsync(TDX2DB_BIN, ['cron', '--dburi', DUCKDB_URI], {
+    const { stdout, stderr } = await execFileAsync(TDX2DB_BIN, ['cron', '--dburi', resolveUpdateDbUri()], {
       timeout: RERUN_TIMEOUT_MS,
     });
     const text = `${stdout}${stderr}`.trim();
@@ -237,11 +350,13 @@ async function _tryDirectExec(): Promise<RerunResult | null> {
       detail: String(err?.stderr || err?.stdout || err).slice(0, 500),
     });
     return null;
+  } finally {
+    if (releaseWriteWindow) releaseWriteWindow();
   }
 }
 
 /**
- * 触发一次行情更新补跑（降级链 systemd-run → systemctl → exec → SKIP）
+ * 触发一次行情更新补跑（降级链 quotes-update → systemd-run → systemctl → exec → SKIP）
  *
  * 传入 `opts.date` 时，补跑前后各采集一次当日行情指纹，结果见 `effective`：
  *   - true  → 数据确有变化
@@ -257,33 +372,18 @@ export async function rerunQuoteUpdate(reason: string, opts: RerunOptions = {}):
     logType: 'tdx2db_update',
     level: 'WARN',
     message: `触发行情更新补跑（原因：${reason}）`,
-    detail: `dburi=${DUCKDB_URI}${opts.date ? ` date=${opts.date}` : ''}`,
+    detail: `dburi=${resolveUpdateDbUri()}${opts.date ? ` date=${opts.date}` : ''}`,
   });
 
-  // 🔴 **方向 B**（ADR-012 §2.3）：Node 自己触发写 ⇒ 必须 Node 主动让锁。
-  //   - 先置写窗口标志 + close instance，再 exec tdx2db，结束后清标志
-  //   - ⚠️ **只 close 不够**：窗口内并发查询会重建 instance 抢回锁 ⇒ tdx2db 失败
-  //   - 三级降级链（systemd-run / systemctl / exec）全部是独立进程 ⇒ 全都要写锁
-  //     ⇒ 全部被挡（方向 B 是它们能成功的唯一前提）
-  let releaseWriteWindow: (() => void) | null = null;
-  try {
-    releaseWriteWindow = await enterDuckDBWriteWindow();
-  } catch (err) {
-    writeSystemLog({
-      logType: 'tdx2db_update',
-      level: 'WARN',
-      message: '进入 DuckDB 写窗口失败，保持现状继续主流程',
-      detail: String(err).slice(0, 300),
-    });
-    return { status: 'FAIL', method: 'none', message: 'enter write window failed' };
-  }
-
+  // ADR-034 T165：统一入口优先。quotes-update / systemctl 经 systemd 写 live 并由哨兵
+  // 协调读者（旧模式靠哨兵关 instance，快照模式读者本就不碰 live），不再在入口统一
+  // 让锁；仅旧模式且降级到直连 exec 时才在 _tryDirectExec 内进入写窗口。
+  // busy（锁被占用）是终态 FAIL：继续降级会重复触发同一写者或误报成功。
   const result =
+    (await _tryQuotesUpdate()) ??
     (shouldSkipSystemdRun() ? null : await _trySystemdRun()) ??
     (await _trySystemctl()) ??
     (await _tryDirectExec());
-
-  if (releaseWriteWindow) releaseWriteWindow();
 
   if (result) {
     if (result.status === 'SUCCESS') {

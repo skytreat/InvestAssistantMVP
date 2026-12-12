@@ -14,6 +14,9 @@
  *   - C1-C10 WARN/ERROR → **也不补跑**（tdx2db 增量语义下必为空跑）
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const h = vi.hoisted(() => {
   // 补跑成功后要等 RETRY_SETTLE_MS；模块顶层常量在 import 时求值，
@@ -109,6 +112,7 @@ beforeEach(() => {
   logMock.mockReset();
   // 测试中始终启用 systemd-run 通道（默认生产环境跳过）
   process.env.TDX2DB_SKIP_SYSTEMD_RUN = '0';
+  delete process.env.QUOTES_UPDATE_BIN;
 });
 
 describe('quoteRerun — 降级链', () => {
@@ -148,6 +152,48 @@ describe('quoteRerun — 降级链', () => {
     expect(result.method).toBe('none');
     const skipLogs = logMock.mock.calls.filter((c) => c[0]?.level === 'SKIP');
     expect(skipLogs.length).toBeGreaterThan(0);
+  });
+
+  function makeQuotesUpdateStub(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'invest-quotes-update-'));
+    const bin = path.join(dir, 'quotes-update');
+    fs.writeFileSync(bin, '#!/usr/bin/env bash\nexit 0\n');
+    return bin;
+  }
+
+  it('quotes-update 存在且成功 → SUCCESS method=quotes-update（不走 systemd-run）', async () => {
+    const bin = makeQuotesUpdateStub();
+    process.env.QUOTES_UPDATE_BIN = bin;
+    const calls: string[] = [];
+    h.execImpl = (file, _a, cb) => {
+      calls.push(String(file));
+      if (file === bin) cb(null, 'published', '');
+      else cb(new Error('unexpected'));
+    };
+    const result = await rerunQuoteUpdate('统一入口');
+    expect(result.status).toBe('SUCCESS');
+    expect(result.method).toBe('quotes-update');
+    expect(calls).toEqual([bin]);
+  });
+
+  it('quotes-update 退出 75（锁被占用）→ busy FAIL 且不降级', async () => {
+    const bin = makeQuotesUpdateStub();
+    process.env.QUOTES_UPDATE_BIN = bin;
+    const calls: string[] = [];
+    h.execImpl = (file, _a, cb) => {
+      calls.push(String(file));
+      if (file === bin) {
+        const err: any = new Error('locked');
+        err.code = 75;
+        cb(err);
+      } else cb(new Error('unexpected'));
+    };
+    const result = await rerunQuoteUpdate('抢锁用例');
+    expect(result.status).toBe('FAIL');
+    expect(result.busy).toBe(true);
+    expect(result.exitCode).toBe(75);
+    expect(result.method).toBe('quotes-update');
+    expect(calls).toEqual([bin]);
   });
 
   it('必定写一条「触发行情更新补跑」原因日志', async () => {
