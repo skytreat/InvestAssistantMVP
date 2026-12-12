@@ -504,9 +504,9 @@ export async function publishSnapshot(options: PublishOptions): Promise<PublishR
           });
           throw new Error(`快照发布后结构探测失败，已自动回退到上一快照: ${failures}`);
         }
-        if (withinCooldown) {
+        if (withinCooldown && last !== null) {
           throw new Error(
-            `快照发布后结构探测失败，且处于自动回退冷却期（上次 ${last?.lastAutoRevertAt}），已保留现场待人工处理: ${failures}`,
+            `快照发布后结构探测失败，且处于自动回退冷却期（上次 ${last.lastAutoRevertAt}），已保留现场待人工处理: ${failures}`,
           );
         }
         throw new Error(`快照发布后结构探测失败（无上一快照可回退）: ${failures}`);

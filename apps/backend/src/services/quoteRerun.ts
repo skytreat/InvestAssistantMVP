@@ -320,7 +320,7 @@ async function _tryDirectExec(): Promise<RerunResult | null> {
         message: '进入 DuckDB 写窗口失败，本次直连补跑中止',
         detail: String(err).slice(0, 300),
       });
-      return { status: 'FAIL', method: 'exec', message: 'enter write window failed' };
+      return { status: 'FAIL', method: 'none', message: 'enter write window failed' };
     }
   }
 
