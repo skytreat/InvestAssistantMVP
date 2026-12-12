@@ -13,7 +13,7 @@
  *   - C11/C12 SKIP/WARN → 不补跑（外部源问题补跑行情没用）
  *   - C1-C10 WARN/ERROR → **也不补跑**（tdx2db 增量语义下必为空跑）
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -112,7 +112,15 @@ beforeEach(() => {
   logMock.mockReset();
   // 测试中始终启用 systemd-run 通道（默认生产环境跳过）
   process.env.TDX2DB_SKIP_SYSTEMD_RUN = '0';
+  // 默认隔离到不存在的路径：本机部署后 /usr/local/bin/quotes-update 真实存在，
+  // 不隔离会让降级链用例误走统一入口。统一入口用例内再显式指回桩路径。
+  process.env.QUOTES_UPDATE_BIN = '/nonexistent/quotes-update-for-tests';
+  delete process.env.QUOTES_SNAPSHOT_MODE;
+});
+
+afterAll(() => {
   delete process.env.QUOTES_UPDATE_BIN;
+  delete process.env.QUOTES_SNAPSHOT_MODE;
 });
 
 describe('quoteRerun — 降级链', () => {
@@ -194,6 +202,29 @@ describe('quoteRerun — 降级链', () => {
     expect(result.exitCode).toBe(75);
     expect(result.method).toBe('quotes-update');
     expect(calls).toEqual([bin]);
+  });
+
+  it('旧模式 quotes-update 执行期间进写窗口，快照模式不进', async () => {
+    const bin = makeQuotesUpdateStub();
+    process.env.QUOTES_UPDATE_BIN = bin;
+    const seen: boolean[] = [];
+    h.execImpl = (file, _a, cb) => {
+      seen.push(duckdbNs.isDuckDBWriting());
+      if (file === bin) cb(null, 'ok', '');
+      else cb(new Error('unexpected'));
+    };
+
+    await rerunQuoteUpdate('旧模式窗口');
+    expect(seen).toEqual([true]);
+
+    seen.length = 0;
+    process.env.QUOTES_SNAPSHOT_MODE = '1';
+    try {
+      await rerunQuoteUpdate('快照模式窗口');
+    } finally {
+      delete process.env.QUOTES_SNAPSHOT_MODE;
+    }
+    expect(seen).toEqual([false]);
   });
 
   it('必定写一条「触发行情更新补跑」原因日志', async () => {
