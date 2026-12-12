@@ -3,6 +3,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { BacktestStore } from '../../src/services/backtest/store/backtestDb.js';
+import type { BacktestResult } from '../../src/services/backtest/engine.js';
 
 let store: BacktestStore;
 
@@ -96,5 +97,73 @@ describe('run 读取', () => {
     store.seedSimulationProfiles();
     expect(store.getBacktestRunSummary('missing')).toBeNull();
     expect(store.getBacktestRunBundle('missing')).toBeNull();
+  });
+
+  it('bundle.trades 把 slippage_cost 映射为 slippageCost（前端契约）', () => {
+    const fakeResult = {
+      meta: {
+        strategyId: 'wufu-rotation',
+        strategyVersion: '5.2.0-m3',
+        strategyName: '五福轮动',
+        params: {},
+        start: '2023-01-03',
+        end: '2023-01-04',
+        initialCash: 100000,
+        universeMode: 'dynamic',
+        priceMode: 'open',
+        benchmarkSymbol: 'sh510300',
+        rules: {
+          commissionRate: 0.0001,
+          minCommission: 5,
+          slippageRate: 0.0001,
+          lotSize: 100,
+          minNotional: 10,
+          priceLimit: 0.1,
+          stampDutyRate: 0,
+          transferFeeRate: 0,
+        },
+        suspension: { missingBar: true, zeroVolume: true },
+      },
+      equity: [
+        {
+          date: '2023-01-03',
+          equity: 100000,
+          cash: 0,
+          riskMv: 100000,
+          cashMv: 0,
+          benchmarkClose: 3.949,
+          benchmarkStale: false,
+          drawdownRatio: 0,
+          exposure: 1,
+        },
+      ],
+      trades: [
+        {
+          date: '2023-01-03',
+          symbol: 'sz161725',
+          side: 'buy',
+          qty: 87200,
+          price: 1.146,
+          fee: 9.99,
+          slippageCost: 12.34,
+          reason: 'candidate-top',
+        },
+      ],
+      roundTrips: [],
+      dividends: [],
+      metrics: { cumulativeReturn: 0 },
+      decisions: [],
+      skipped: [],
+      warnings: [],
+      tradedNotional: 0,
+    } as unknown as BacktestResult;
+
+    const runId = store.writeRun(fakeResult, { runId: 'sim-wufu-rotation' });
+    const bundle = store.getBacktestRunBundle(runId);
+    expect(bundle).not.toBeNull();
+    expect(bundle!.trades).toHaveLength(1);
+    expect(bundle!.trades[0].slippageCost).toBeCloseTo(12.34);
+    expect(bundle!.trades[0].fee).toBeCloseTo(9.99);
+    expect(bundle!.run.rules).toMatchObject({ commissionRate: 0.0001, slippageRate: 0.0001 });
   });
 });

@@ -60,10 +60,11 @@ export const DEFAULT_TRADE_RULES: Readonly<TradeRules> = Object.freeze({
 });
 
 /**
- * 从调用方参数中提取执行层费率覆盖（五福轮动等策略当前不声明费用参数，
- * 但 CLI 的 `--params` 仍可承载它们；`dualmomentum` 走自己的 resolver，不用本函数）。
+ * 从调用方参数中提取执行层费率覆盖。wufu-rotation 与 dualmomentum 的策略参数
+ * 都不声明费用字段（费率只经执行层 `rules` 生效），CLI 在两策略分支都用本函数
+ * 把 `--params` 中的费率覆盖到各自的默认规则之上（见 cli.ts 的 rules 组装）。
  *
- * 支持 `slippage` / `slippageRate` 两种键名（与 `dualmomentum` 的 `slippage` 对齐）。
+ * 支持 `slippage` / `slippageRate` 两种键名（`slippageRate` 优先，`slippage` 为兼容别名）。
  */
 export function extractTradeRuleOverrides(
   raw: Readonly<Record<string, unknown>> | undefined,

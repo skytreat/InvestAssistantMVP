@@ -659,12 +659,12 @@ export class BacktestStore {
            FROM bt_equity WHERE run_id = ? ORDER BY date`,
       )
       .all(runId) as BacktestEquityRowRaw[];
-    const trades = this.db
+    const tradeRows = this.db
       .prepare(
         `SELECT seq, date, symbol, side, qty, price, fee, slippage_cost, reason
            FROM bt_trade WHERE run_id = ? ORDER BY seq`,
       )
-      .all(runId) as BacktestTradeRow[];
+      .all(runId) as BacktestTradeRowRaw[];
     const roundTrips = this.db
       .prepare(
         `SELECT seq, symbol, open_date, close_date, qty, pnl, return_pct, exit_reason, proceeds
@@ -697,7 +697,19 @@ export class BacktestStore {
         drawdownRatio: r.drawdown_ratio,
         exposure: r.exposure,
       })),
-      trades,
+      // bt_trade 列名是 slippage_cost，接口契约是 slippageCost —— 必须显式映射，
+      // 否则前端读 trades[].slippageCost 为 undefined（费用列显示 —）。
+      trades: tradeRows.map((r) => ({
+        seq: r.seq,
+        date: r.date,
+        symbol: r.symbol,
+        side: r.side,
+        qty: r.qty,
+        price: r.price,
+        fee: r.fee,
+        slippageCost: r.slippage_cost,
+        reason: r.reason,
+      })),
       roundTrips: roundTrips.map((r) => ({
         seq: r.seq,
         symbol: r.symbol,
@@ -1021,6 +1033,18 @@ interface BacktestEquityRowRaw {
   benchmark_stale: number;
   drawdown_ratio: number;
   exposure: number;
+}
+
+interface BacktestTradeRowRaw {
+  seq: number;
+  date: string;
+  symbol: string;
+  side: string;
+  qty: number;
+  price: number;
+  fee: number;
+  slippage_cost: number;
+  reason: string;
 }
 
 interface BacktestRoundTripRowRaw {

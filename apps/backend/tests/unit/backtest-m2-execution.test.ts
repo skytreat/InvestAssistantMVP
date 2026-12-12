@@ -15,6 +15,8 @@ import {
   type PositionState,
 } from '../../src/services/backtest/execution/simulator.js';
 import type { TargetPosition } from '../../src/services/backtest/strategy/types.js';
+import { WUFU_ROTATION_DEFAULT_TRADE_RULES } from '../../src/services/backtest/strategies/wufuRotation/index.js';
+import { DUALMOMENTUM_DEFAULT_TRADE_RULES } from '../../src/services/backtest/strategies/dualmomentum/params.js';
 
 const OK = { suspended: false, reason: null } as const;
 
@@ -438,6 +440,38 @@ describe('extractTradeRuleOverrides', () => {
   it('缺少字段或非法值时不产生覆盖', () => {
     expect(extractTradeRuleOverrides(undefined)).toEqual({});
     expect(extractTradeRuleOverrides({ commissionRate: -1, lotSize: 0.5, slippage: 'x' })).toEqual({});
+  });
+
+  // SDD_v3 §11.3：模拟回测两策略的执行层缺省费率（params={} 时 CLI 组装结果）
+  it('两策略缺省费率与 SDD §11.3 一致（无 params 覆盖时）', () => {
+    const wufu = { ...WUFU_ROTATION_DEFAULT_TRADE_RULES, ...extractTradeRuleOverrides({}) };
+    expect(wufu).toMatchObject({
+      commissionRate: 0.00006,
+      minCommission: 5,
+      slippageRate: 0.0015,
+      lotSize: 100,
+    });
+    const dual = { ...DUALMOMENTUM_DEFAULT_TRADE_RULES, ...extractTradeRuleOverrides({}) };
+    expect(dual).toMatchObject({
+      commissionRate: 0.00006,
+      minCommission: 5,
+      slippageRate: 0.001,
+      lotSize: 100,
+      stampDutyRate: 0,
+      transferFeeRate: 0,
+    });
+  });
+
+  it('种子 params 覆盖生效：minCommission=0.2 与各自 slippageRate（SDD §11.3）', () => {
+    const seedOverride = { commissionRate: 0.00006, minCommission: 0.2 };
+    expect({
+      ...WUFU_ROTATION_DEFAULT_TRADE_RULES,
+      ...extractTradeRuleOverrides({ ...seedOverride, slippageRate: 0.0015 }),
+    }).toMatchObject({ commissionRate: 0.00006, minCommission: 0.2, slippageRate: 0.0015 });
+    expect({
+      ...DUALMOMENTUM_DEFAULT_TRADE_RULES,
+      ...extractTradeRuleOverrides({ ...seedOverride, slippageRate: 0.001 }),
+    }).toMatchObject({ commissionRate: 0.00006, minCommission: 0.2, slippageRate: 0.001 });
   });
 
   it('etfExemptTax 在未显式给 stampDutyRate 时决定 0 / 0.001', () => {
