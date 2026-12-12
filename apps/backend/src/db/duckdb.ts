@@ -78,6 +78,8 @@ interface DuckDBSingleton {
   generationWatcher: ReturnType<typeof setInterval> | null;
   /** 上次观察到的代际标记 token；undefined 表示尚未建立基线 */
   generationToken: string | null | undefined;
+  /** 正在执行的 close 操作（串行化 close 与 create，避免读到已关 instance） */
+  closing: Promise<void> | null;
 }
 
 const GLOBAL_KEY = '__investDuckDBSingleton__';
@@ -92,6 +94,7 @@ function singleton(): DuckDBSingleton {
       sentinelWatcher: null,
       generationWatcher: null,
       generationToken: undefined,
+      closing: null,
     };
   }
   const s = g[GLOBAL_KEY] as DuckDBSingleton;
@@ -100,6 +103,7 @@ function singleton(): DuckDBSingleton {
   if (s.sentinelWatcher === undefined) s.sentinelWatcher = null;
   if (s.generationWatcher === undefined) s.generationWatcher = null;
   if (s.generationToken === undefined) s.generationToken = undefined;
+  if (s.closing === undefined) s.closing = null;
   return s;
 }
 
@@ -159,6 +163,14 @@ async function getInstance(): Promise<DuckDBInstance> {
       throw new Error('DuckDB 正在被行情更新写入（tdx2db sentinel），请稍后重试');
     }
   }
+  // 若 close 正在进行，先等它结束再新建，避免读到半关闭的 instance。
+  if (s.closing) {
+    try {
+      await s.closing;
+    } catch {
+      // close 失败不阻断新建
+    }
+  }
   if (!s.promise) {
     // access_mode: 'READ_ONLY' —— 落实 AGENTS.md:376「Fastify 对 DuckDB 只有 SELECT 权限」
     // （默认读写模式会持写锁，挡住 tdx2db 的 cron 写入）
@@ -168,20 +180,39 @@ async function getInstance(): Promise<DuckDBInstance> {
       throw err;
     });
   }
-  return s.promise;
+  const pending = s.promise;
+  const instance = await pending;
+  // 创建期间若被代际 watcher 关闭/替换（s.promise 已不是 pending 或正在 closing），
+  // 本次 instance 可能已被 closeSync，改为递归取当前 instance，而不是拿已关句柄去 connect。
+  if (s.promise !== pending || s.closing) {
+    return getInstance();
+  }
+  return instance;
 }
 
 /** 释放单例 instance（供测试 afterAll 与优雅退出使用；下次查询会重新创建） */
 export async function closeDuckDBInstance(): Promise<void> {
   const s = singleton();
+  if (s.closing) {
+    await s.closing;
+    return;
+  }
   if (!s.promise) return;
   const pending = s.promise;
   s.promise = null;
+  const closing = (async () => {
+    try {
+      const inst = await pending;
+      inst.closeSync();
+    } catch {
+      // instance 从未成功创建或已失效，无需处理
+    }
+  })();
+  s.closing = closing;
   try {
-    const inst = await pending;
-    inst.closeSync();
-  } catch {
-    // instance 从未成功创建或已失效，无需处理
+    await closing;
+  } finally {
+    if (s.closing === closing) s.closing = null;
   }
 }
 

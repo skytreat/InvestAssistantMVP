@@ -31,8 +31,11 @@ if [ ! -f "$LIVE_DB" ]; then
     if [ -f "$SERVE_DB" ]; then
         echo "[quotes-update] 未检测到 $LIVE_DB，退化为旧模式（直接更新 serve，不发布快照）" >&2
         export TDX2DB_DBURI="duckdb://$SERVE_DB"
-        "$TDX2DB_RUN"
-        exit $?
+        if ! "$TDX2DB_RUN"; then
+            echo "[quotes-update] 旧模式更新失败：serve 可能未完整更新，请检查 tdx2db 日志" >&2
+            exit 1
+        fi
+        exit 0
     fi
     echo "[quotes-update] live 与 serve 均不存在，请先执行部署初始化" >&2
     exit 1

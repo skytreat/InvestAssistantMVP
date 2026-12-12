@@ -164,6 +164,26 @@ function fsyncDir(dirPath: string): void {
   }
 }
 
+/** 硬链接优先；跨文件系统（EXDEV 等）时回退到拷贝，避免发布因挂载点不同直接失败。 */
+function linkOrCopySync(sourcePath: string, targetPath: string): void {
+  try {
+    fs.linkSync(sourcePath, targetPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'EXDEV' || code === 'EPERM' || code === 'EOPNOTSUPP' || code === 'ENOTSUP') {
+      fs.copyFileSync(sourcePath, targetPath);
+      return;
+    }
+    throw err;
+  }
+}
+
+function assertSafeDuckDbPath(filePath: string, label: string): void {
+  if (/[\0\r\n]/.test(filePath)) {
+    throw new Error(`${label} 包含非法字符（NUL/换行）：${JSON.stringify(filePath)}`);
+  }
+}
+
 async function withConnection<T>(dbPath: string, fn: (conn: Connection) => Promise<T>): Promise<T> {
   const instance = (await DuckDBInstance.create(dbPath, {
     access_mode: 'READ_ONLY',
@@ -212,6 +232,8 @@ export async function copySnapshotDatabase(
 ): Promise<{ maxDate: string | null; rows: number | null }> {
   const dateTable = options.dateTable ?? 'raw_kline_daily';
   const dateColumn = options.dateColumn ?? 'date';
+  assertSafeDuckDbPath(sourcePath, '源库路径');
+  assertSafeDuckDbPath(targetPath, '快照路径');
   fs.rmSync(targetPath, { force: true });
   fs.rmSync(`${targetPath}.wal`, { force: true });
 
@@ -403,7 +425,7 @@ export async function publishSnapshot(options: PublishOptions): Promise<PublishR
 
     if (fs.existsSync(servePath)) {
       fs.rmSync(prevPath, { force: true });
-      fs.linkSync(servePath, prevPath);
+      linkOrCopySync(servePath, prevPath);
       fsyncFile(prevPath);
     }
 
@@ -448,7 +470,7 @@ export async function revertSnapshot(options: RevertOptions): Promise<RevertResu
   const dir = path.dirname(servePath);
   const rollbackPath = path.join(dir, `.quotes-rollback-${process.pid}-${Date.now()}.duckdb`);
   try {
-    fs.linkSync(prevPath, rollbackPath);
+    linkOrCopySync(prevPath, rollbackPath);
     fsyncFile(rollbackPath);
     fs.renameSync(rollbackPath, servePath);
     fsyncFile(servePath);
