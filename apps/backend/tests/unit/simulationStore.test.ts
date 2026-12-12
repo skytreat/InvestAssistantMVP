@@ -2,7 +2,7 @@
  * 模拟回测 profile 持久层 —— 种子幂等 / 状态机 / 中断恢复。
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { BacktestStore } from '../../src/services/backtest/store/backtestDb.js';
+import { BacktestStore, DEFAULT_SIMULATION_PROFILES } from '../../src/services/backtest/store/backtestDb.js';
 import type { BacktestResult } from '../../src/services/backtest/engine.js';
 
 let store: BacktestStore;
@@ -39,7 +39,36 @@ describe('simulation_profile 种子', () => {
     });
   });
 
-  it('重复 seed 幂等：不覆盖用户改动', () => {
+  it('存量遗留行（params={} / 10 万）同步种子参数与初始资金，且不重置运行状态', () => {
+    const legacySeed = { ...DEFAULT_SIMULATION_PROFILES[0], initialCash: 100_000, params: {} };
+    store.seedSimulationProfiles([legacySeed]);
+    store.markSimulationProfileSuccess('wufu-rotation', {
+      runId: 'sim-wufu-rotation',
+      endDate: '2026-01-05',
+      strategyVersion: '5.2.0-m3',
+    });
+
+    store.seedSimulationProfiles();
+
+    const synced = store.getSimulationProfile('wufu-rotation');
+    expect(synced?.initialCash).toBe(500_000);
+    expect(synced?.params).toEqual({
+      commissionRate: 0.00006,
+      minCommission: 0.2,
+      slippageRate: 0.0015,
+    });
+    // 运行状态不被同步重置
+    expect(synced?.status).toBe('success');
+    expect(synced?.latestRunId).toBe('sim-wufu-rotation');
+    expect(synced?.lastEndDate).toBe('2026-01-05');
+
+    // 幂等：再次 seed 不写库（updatedAt 不变）
+    const updatedAt = synced?.updatedAt;
+    store.seedSimulationProfiles();
+    expect(store.getSimulationProfile('wufu-rotation')?.updatedAt).toBe(updatedAt);
+  });
+
+  it('重复 seed 幂等：不覆盖运行状态（latest_run_id/版本）', () => {
     store.seedSimulationProfiles();
     store.markSimulationProfileSuccess('wufu-rotation', {
       runId: 'custom-run',
