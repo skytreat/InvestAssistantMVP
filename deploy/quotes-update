@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# 行情更新 + 发布（ADR-034，T162）。flock 保证 tdx2db 与 publish 互斥。
+#
+# 退出码：
+#   0   更新并发布成功，或本轮被其他写者占用而跳过
+#   75  flock 被占用（EX_TEMPFAIL；systemd unit 已把它视为成功）
+#   其他 tdx2db / publish 失败
+set -euo pipefail
+
+BASE_DIR="${QUOTES_BASE_DIR:-/opt/invol/IA_Prod}"
+LOCK_FILE="${QUOTES_LOCK_FILE:-$BASE_DIR/.quotes.live.lock}"
+TDX2DB_RUN="${TDX2DB_RUN_BIN:-/usr/local/bin/tdx2db-run}"
+PUBLISH_BIN="${QUOTES_PUBLISH_BIN:-/usr/local/bin/quotes-publish}"
+
+mkdir -p "$(dirname "$LOCK_FILE")"
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+    echo "[quotes-update] 另一个更新/发布正在进行，跳过本轮" >&2
+    exit 75
+fi
+
+SERVE_DB="${DUCKDB_PATH:-$BASE_DIR/quotes.duckdb}"
+LIVE_DB="${QUOTES_LIVE_DB:-${TDX2DB_DBURI#duckdb://}}"
+if [ -z "$LIVE_DB" ]; then
+    LIVE_DB="$BASE_DIR/quotes.live.duckdb"
+fi
+
+# 兼容升级：live 尚未拆分时退化为旧模式（直接写 serve，不发布快照）。
+# 完成 deploy/quotes-migrate 后，live 存在，自动进入读写分离。
+if [ ! -f "$LIVE_DB" ]; then
+    if [ -f "$SERVE_DB" ]; then
+        echo "[quotes-update] 未检测到 $LIVE_DB，退化为旧模式（直接更新 serve，不发布快照）" >&2
+        export TDX2DB_DBURI="duckdb://$SERVE_DB"
+        "$TDX2DB_RUN"
+        exit $?
+    fi
+    echo "[quotes-update] live 与 serve 均不存在，请先执行部署初始化" >&2
+    exit 1
+fi
+
+"$TDX2DB_RUN"
+"$PUBLISH_BIN"
