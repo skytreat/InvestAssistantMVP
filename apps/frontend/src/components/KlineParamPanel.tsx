@@ -152,8 +152,9 @@ export default function KlineParamPanel({ params, unit, barCount, onChange, onRe
       style={{
         border: `1px solid ${COLORS.borderLight}`,
         borderRadius: RADIUS.base,
-        padding: SPACING.cardPadding,
-        marginBottom: SPACING.gapRelaxed,
+        // 紧凑化（K 线页顶部空间优化）：卡片内边距收窄、下边距收紧，折叠态只占约两行
+        padding: '8px 12px',
+        marginBottom: SPACING.gapTight,
         background: COLORS.cardBg,
       }}
     >

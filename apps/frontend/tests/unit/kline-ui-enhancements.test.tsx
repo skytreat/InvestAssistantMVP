@@ -2,7 +2,7 @@
  * K 线图界面增强（UI 层）用例
  *
  * 覆盖四个入口：
- * 1. **图表标题区**显示「代码 + 名称」（名称来自现有 `/symbols/search`）
+ * 1. **面包屑右侧区域**显示标的名称（名称来自现有 `/symbols/search`；代码在面包屑末项）
  * 2. **指标参数面板默认折叠** + 可点击展开 / 收起 + 同一次会话内记住
  * 3. **买点标记旁的中文单字**（建 / 加 / 减 / 清）与密集区避让
  * 4. **图表全屏**（Fullscreen API 进入 / 退出 + `fullscreenchange` 同步）
@@ -263,10 +263,10 @@ describe('指标参数面板折叠', () => {
 });
 
 /* ------------------------------------------------------------------ *
- * ③ 图表标题区：代码 + 名称
+ * ③ 面包屑右侧：标的名称（代码在面包屑末项，不重复显示）
  * ------------------------------------------------------------------ */
 
-describe('图表标题区（代码 + 名称）', () => {
+describe('面包屑右侧标的名称', () => {
   afterEach(() => {
     vi.doUnmock('../../src/components/KlineChart');
     vi.resetModules();
@@ -300,9 +300,10 @@ describe('图表标题区（代码 + 名称）', () => {
     const { default: Kline } = await import('../../src/pages/Kline');
     renderWithRouter(<Kline />, { initialEntries: ['/kline?symbol=sh600000'] });
 
-    await waitFor(() =>
-      expect(screen.getByTestId('kline-symbol-title')).toHaveTextContent('sh600000 浦发银行'),
-    );
+    await waitFor(() => expect(screen.getByTestId('kline-symbol-title')).toHaveTextContent('浦发银行'));
+    // 代码只出现在面包屑末项，右侧区域不再重复显示代码
+    expect(screen.getByTestId('breadcrumbs')).toHaveTextContent('sh600000');
+    expect(screen.getByTestId('kline-symbol-title')).not.toHaveTextContent('sh600000');
     // 复用的是现有接口（不是新造数据源）
     expect(getMock.mock.calls.some(([url]) => String(url).includes('/symbols/search'))).toBe(true);
   });
