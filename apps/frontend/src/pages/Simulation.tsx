@@ -3,6 +3,7 @@ import { api } from '../api/client';
 import { isOkEnvelope } from '../api/envelope';
 import { extractErrorMessage } from '../api/errors';
 import AssetLink from '../components/AssetLink';
+import { useAssetNames } from '../components/useAssetNames';
 import Spinner from '../components/Spinner';
 import { useUserStore } from '../store/user';
 import { COLORS, RADIUS, SPACING, TYPO } from '../theme/tokens';
@@ -443,6 +444,7 @@ const tdStyle: React.CSSProperties = {
 
 function TradeTable({ rows }: { rows: SimulationTrade[] }) {
   const recent = rows.slice(-50).reverse();
+  const getAssetName = useAssetNames(recent.map((t) => t.symbol));
   return (
     <div style={{ overflowX: 'auto', minWidth: 0 }}>
       <table style={{ ...tableStyle, fontSize: TYPO.captionSize }}>
@@ -463,7 +465,7 @@ function TradeTable({ rows }: { rows: SimulationTrade[] }) {
             <tr key={trade.seq}>
               <td style={tdStyle}>{trade.date}</td>
               <td style={tdStyle}>
-                <AssetLink assetCode={trade.symbol} variant="inline" />
+                <AssetLink assetCode={trade.symbol} assetName={getAssetName(trade.symbol)} variant="inline" />
               </td>
               <td style={{ ...tdStyle, color: trade.side === 'buy' ? COLORS.danger : COLORS.textSuccess }}>
                 {trade.side === 'buy' ? '买入' : '卖出'}
@@ -608,6 +610,7 @@ function FeeAndFriction({
 /** 完整回合（开仓→平仓）最近 50 条 */
 function RoundTripTable({ rows }: { rows: SimulationRoundTrip[] }) {
   const recent = rows.slice(-50).reverse();
+  const getAssetName = useAssetNames(recent.map((r) => r.symbol));
   return (
     <div>
       <div style={subsectionTitleStyle}>
@@ -634,7 +637,7 @@ function RoundTripTable({ rows }: { rows: SimulationRoundTrip[] }) {
               {recent.map((rt) => (
                 <tr key={rt.seq}>
                   <td style={tdStyle}>
-                    <AssetLink assetCode={rt.symbol} variant="inline" />
+                    <AssetLink assetCode={rt.symbol} assetName={getAssetName(rt.symbol)} variant="inline" />
                   </td>
                   <td style={tdStyle}>{rt.openDate}</td>
                   <td style={tdStyle}>{rt.closeDate}</td>
@@ -659,8 +662,9 @@ function RoundTripTable({ rows }: { rows: SimulationRoundTrip[] }) {
 
 /** 被跳过的调仓单（涨跌停/停牌/现金不足等）：原因分布 + 最近 20 条 */
 function SkippedView({ rows }: { rows: SimulationSkipped[] }) {
-  if (rows.length === 0) return null;
   const recent = rows.slice(-20).reverse();
+  const getAssetName = useAssetNames(recent.map((r) => r.symbol));
+  if (rows.length === 0) return null;
   return (
     <div style={{ marginTop: SPACING.gapLoose }}>
       <div style={subsectionTitleStyle}>跳过调仓（共 {rows.length} 条）</div>
@@ -681,7 +685,7 @@ function SkippedView({ rows }: { rows: SimulationSkipped[] }) {
               <tr key={row.seq}>
                 <td style={tdStyle}>{row.date}</td>
                 <td style={tdStyle}>
-                  <AssetLink assetCode={row.symbol} variant="inline" />
+                  <AssetLink assetCode={row.symbol} assetName={getAssetName(row.symbol)} variant="inline" />
                 </td>
                 <td style={tdStyle}>{row.side === 'buy' ? '买入' : '卖出'}</td>
                 <td style={tdStyle}>{money(row.qty)}</td>
@@ -701,6 +705,7 @@ function AttributionView({ rows }: { rows: SimulationAttribution[] }) {
     .filter((r) => r.bucketType === 'symbol')
     .sort((a, b) => Math.abs(b.pnl) - Math.abs(a.pnl))
     .slice(0, 10);
+  const getAssetName = useAssetNames(bySymbol.map((r) => r.bucketKey));
   if (bySymbol.length === 0) return null;
   return (
     <div style={{ marginTop: SPACING.gapLoose }}>
@@ -719,7 +724,11 @@ function AttributionView({ rows }: { rows: SimulationAttribution[] }) {
             {bySymbol.map((row) => (
               <tr key={row.bucketKey}>
                 <td style={tdStyle}>
-                  <AssetLink assetCode={row.bucketKey} variant="inline" />
+                  <AssetLink
+                    assetCode={row.bucketKey}
+                    assetName={getAssetName(row.bucketKey)}
+                    variant="inline"
+                  />
                 </td>
                 <td style={{ ...tdStyle, color: row.pnl >= 0 ? COLORS.textSuccess : COLORS.danger }}>
                   {money(row.pnl)}
@@ -750,11 +759,14 @@ export default function Simulation() {
     message: string;
   } | null>(null);
 
-  // 详情内存缓存：结果每日仅在日更/手动触发时变化（见后端 ETag 版本字段），
+  // 详情内存缓存：结果每日仅在日更/手动触发时变化（状态/运行版本字段为签名来源），
   // 版本签名未变时选中切换/轮询直接复用，不再全量重下载数百 KB 响应。
   const itemsRef = useRef<SimulationListItem[]>([]);
   const latestQuoteDateRef = useRef<string | null>(null);
   const detailCacheRef = useRef(new Map<string, { sig: string; detail: SimulationDetail }>());
+
+  // 基准标的名称（纯文本展示：名称（代码），无名称时回退代码）
+  const getBenchmarkName = useAssetNames([detail?.profile.benchmarkSymbol]);
 
   const loadList = useCallback(async () => {
     try {
@@ -1089,7 +1101,13 @@ export default function Simulation() {
               </div>
               <div style={{ fontSize: TYPO.smallSize, color: COLORS.textSecondary, marginTop: 4 }}>
                 {detail.profile.strategyId}@{detail.profile.strategyVersion} · 起点 {detail.profile.startDate}{' '}
-                · 基准 {detail.profile.benchmarkSymbol}
+                · 基准{' '}
+                {(() => {
+                  const benchName = getBenchmarkName(detail.profile.benchmarkSymbol);
+                  return benchName
+                    ? `${benchName}(${detail.profile.benchmarkSymbol})`
+                    : detail.profile.benchmarkSymbol;
+                })()}
                 {detail.run ? ` · 最新 ${detail.run.endDate}` : ''}
               </div>
             </div>
