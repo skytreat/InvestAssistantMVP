@@ -556,10 +556,45 @@ export default function Kline() {
         样式沿用全站统一的 `titleStyle`（`theme/styles.ts`，24px/700）。
       */}
       <h1 style={titleStyle}>K 线图</h1>
-      {/* T79 ④：深层页面的面包屑（祖先可点击，当前标的为末项） */}
-      <Breadcrumbs
-        items={[{ label: '仪表盘', to: '/' }, { label: 'K线图', to: '/kline' }, { label: symbol }]}
-      />
+      {/* T79 ④：深层页面的面包屑（祖先可点击，当前标的为末项）；
+          右侧同行放当前标的的代码+名称+自选按钮（原在图表上方标题块，已上移） */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'flex-start',
+          justifyContent: 'space-between',
+          gap: SPACING.gapBase,
+          flexWrap: 'wrap',
+        }}
+      >
+        <Breadcrumbs
+          items={[{ label: '仪表盘', to: '/' }, { label: 'K线图', to: '/kline' }, { label: symbol }]}
+        />
+        {/* 图表标题区：代码 + 名称（名称来自现有标的元数据接口，取不到时只显示代码） */}
+        <div
+          data-testid="kline-symbol-title"
+          style={{
+            display: 'flex',
+            alignItems: 'baseline',
+            gap: SPACING.gapTight,
+            marginBottom: SPACING.gapBase,
+            fontSize: TYPO.bodySize,
+            color: COLORS.textPrimary,
+          }}
+        >
+          <span style={{ fontWeight: 600 }}>{symbol}</span>
+          {symbolName && (
+            <>
+              {' '}
+              <span style={{ color: COLORS.textSecondary }}>{symbolName}</span>
+            </>
+          )}
+          {/* 加入 / 移除自选（跨页面共享的 useWatchStore；已自选时按钮变「已自选 ✓」可点击移除） */}
+          <span style={{ marginLeft: SPACING.gapBase, display: 'inline-flex' }}>
+            <WatchButton assetCode={symbol} compact />
+          </span>
+        </div>
+      </div>
 
       <div
         style={{
@@ -726,16 +761,27 @@ export default function Kline() {
         )}
       </div>
 
-      {/* 🔴 T71：指标参数面板 —— 改参数即时重绘，**零网络请求** */}
-      <KlineParamPanel
-        params={params}
-        unit={periodUnit(period)}
-        barCount={bars.length}
-        onChange={setParams}
-        onReset={() => setParams(cloneIndicatorParams(DEFAULT_INDICATOR_PARAMS))}
-      />
+      {/* MA legend 上移至控制行下方（与「显示 MA」开关就近，不再贴在图表上方） */}
+      {showMa && bars.length > 0 && (
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 8, fontSize: 12 }}>
+          {params.ma.periods.map((p, i) => (
+            <span key={p} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <span
+                style={{
+                  display: 'inline-block',
+                  width: 16,
+                  height: 2,
+                  background: MA_LINE_STYLES[i]?.color ?? '#999',
+                }}
+              />
+              MA{p}
+            </span>
+          ))}
+        </div>
+      )}
 
-      {/* 副图 Tab（MACD / RSI / KDJ）—— 桌面端与移动端都可切换（F-K5）*/}
+      {/* 🔴 T71：指标参数面板 —— 改参数即时重绘，**零网络请求** */}
+      {/* 副图 Tab（MACD / RSI / KDJ）—— 放在指标参数前面，先选指标再看其参数；桌面端与移动端都可切换（F-K5）*/}
       <div
         role="tablist"
         aria-label="副图指标"
@@ -763,6 +809,14 @@ export default function Kline() {
         ))}
       </div>
 
+      <KlineParamPanel
+        params={params}
+        unit={periodUnit(period)}
+        barCount={bars.length}
+        onChange={setParams}
+        onReset={() => setParams(cloneIndicatorParams(DEFAULT_INDICATOR_PARAMS))}
+      />
+
       {bars.length === 0 ? (
         loading ? (
           <Spinner label="加载 K 线..." />
@@ -773,23 +827,6 @@ export default function Kline() {
         )
       ) : (
         <>
-          {showMa && (
-            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 8, fontSize: 12 }}>
-              {params.ma.periods.map((p, i) => (
-                <span key={p} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <span
-                    style={{
-                      display: 'inline-block',
-                      width: 16,
-                      height: 2,
-                      background: MA_LINE_STYLES[i]?.color ?? '#999',
-                    }}
-                  />
-                  MA{p}
-                </span>
-              ))}
-            </div>
-          )}
           {showTrades && trades.length > 0 && (
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 8, fontSize: 12 }}>
               {[
@@ -816,30 +853,6 @@ export default function Kline() {
             </div>
           )}
           <Suspense fallback={<Spinner label="加载图表..." />}>
-            {/* 图表标题区：代码 + 名称（名称来自现有标的元数据接口，取不到时只显示代码） */}
-            <div
-              data-testid="kline-symbol-title"
-              style={{
-                display: 'flex',
-                alignItems: 'baseline',
-                gap: SPACING.gapTight,
-                marginBottom: 4,
-                fontSize: TYPO.bodySize,
-                color: COLORS.textPrimary,
-              }}
-            >
-              <span style={{ fontWeight: 600 }}>{symbol}</span>
-              {symbolName && (
-                <>
-                  {' '}
-                  <span style={{ color: COLORS.textSecondary }}>{symbolName}</span>
-                </>
-              )}
-              {/* 加入 / 移除自选（跨页面共享的 useWatchStore；已自选时按钮变「已自选 ✓」可点击移除） */}
-              <span style={{ marginLeft: SPACING.gapBase, display: 'inline-flex' }}>
-                <WatchButton assetCode={symbol} compact />
-              </span>
-            </div>
             <KlineChart
               symbol={symbol}
               period={period}
