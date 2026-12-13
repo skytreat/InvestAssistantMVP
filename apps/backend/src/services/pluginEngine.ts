@@ -699,9 +699,11 @@ export const builtinPlugins: Plugin[] = [
   // ---------- 支撑破位（trend 类，只输出 SELL） ----------
   /*
    * 「价格结构跌破关键支撑」是趋势转弱事件，故归 trend 类、只输出 SELL。
-   * 与 volume 类的 `volume_price_breakout`（放量破位）互补：本插件量比
-   * 门槛默认 1.0（不要求放量），能抓缩量阴跌破位；把 volumeRatio 调到
-   * 1.5 即收紧为放量破位口径。
+   * 与 volume 类的 `volume_price_breakout`（放量破位）互补：本插件是
+   * 纯价格破位，量比门槛默认 0（不拦截，缩量破位也报——无买盘承接的
+   * 跌破同样是趋势转弱信号）；量比只通过 strength 加成做排序（缩量
+   * 无加成、放量加分），不做准入拦截。想收紧的把 volumeRatio 调到
+   * 1.0（不缩量）或 1.5（放量确认）即可恢复硬门槛。
    *
    * ## 分级而非硬 AND
    * 主判据 = 收盘跌破前 lookback 日最低价（不含当根）且跌破深度 ≥
@@ -741,7 +743,7 @@ export const builtinPlugins: Plugin[] = [
       },
       { key: 'lookback', label: '破位回溯天数', type: 'integer', default: 20, min: 5, max: 120 },
       { key: 'breakBufferPct', label: '跌破缓冲（%）', type: 'number', default: 0.5, min: 0, max: 5 },
-      { key: 'volumeRatio', label: '量比下限（1=不要求放量）', type: 'number', default: 1, min: 1, max: 10 },
+      { key: 'volumeRatio', label: '量比下限（0=不要求量能）', type: 'number', default: 0, min: 0, max: 10 },
       { key: 'maPeriod', label: '关键均线周期（0=关闭）', type: 'integer', default: 60, min: 0, max: 250 },
       { key: 'requireMaConfirm', label: '要求跌破均线才出信号', type: 'boolean', default: false },
       { key: 'days', label: '回溯天数', type: 'integer', default: 250, min: 30, max: 365 },

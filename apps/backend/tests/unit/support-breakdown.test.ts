@@ -2,7 +2,7 @@
  * support-breakdown.test.ts — 支撑破位插件（trend 类，只输出 SELL）
  *
  * 规格（讨论定版）：分级口径——收盘跌破前 lookback 日最低价且深度 ≥
- * breakBufferPct、量比 ≥ volumeRatio（默认 1 = 不要求放量）→「支撑破位」
+ * breakBufferPct、量比 ≥ volumeRatio（默认 0 = 纯价格破位、缩量也报）→「支撑破位」
  * 弱信号；同时收在 MA(maPeriod) 下方升级「趋势破位」强信号。
  * requireMaConfirm=true 时 MA 确认变硬门槛（双条件）。maPeriod=0 关闭确认。
  *
@@ -91,7 +91,7 @@ describe('support_breakdown — 登记信息', () => {
     expect(p.defaultParams).toMatchObject({
       lookback: 20,
       breakBufferPct: 0.5,
-      volumeRatio: 1,
+      volumeRatio: 0,
       maPeriod: 60,
       requireMaConfirm: false,
       days: 250,
@@ -208,7 +208,26 @@ describe('support_breakdown — 门槛', () => {
     expect(res.signals).toEqual([]);
   });
 
-  it('量比不足（volumeRatio=1.5 时量比 1.2）→ 不出信号；默认口径（1.0）同序列出信号', async () => {
+  it('缩量破位（量比 0.8 < 1）默认参数照常出信号，strength 低于同深度放量版（量只排序不拦截）', async () => {
+    const shrink = await executePlugin(
+      findPlugin('support_breakdown'),
+      {},
+      makeContext(trendBreakSeries(800_000)),
+    );
+    expect(shrink.status).toBe('SUCCESS');
+    expect(shrink.signals).toHaveLength(1);
+    expect(shrink.signals[0].metrics?.volumeRatio).toBeCloseTo(0.8, 5);
+    expect(shrink.signals[0].label).toContain('趋势破位');
+
+    const expanded = await executePlugin(
+      findPlugin('support_breakdown'),
+      {},
+      makeContext(trendBreakSeries(1_200_000)),
+    );
+    expect(shrink.signals[0].strength ?? 0).toBeLessThan(expanded.signals[0].strength ?? 0);
+  });
+
+  it('量比不足自设下限（volumeRatio=1.5 时量比 1.2）→ 不出信号；默认口径（0）同序列出信号', async () => {
     const gated = await executePlugin(
       findPlugin('support_breakdown'),
       { volumeRatio: 1.5 },
