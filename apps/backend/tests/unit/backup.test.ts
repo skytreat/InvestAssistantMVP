@@ -30,6 +30,10 @@ const TEST_DB = path.join(TMP_DIR, 'backup-test.db');
 const TEST_DUCKDB = path.join(TMP_DIR, 'quotes-test.duckdb');
 /** F11 用：GZIP 导出专用源库（backupDuckDB 内部不关 instance，会锁住 TEST_DUCKDB） */
 const TEST_DUCKDB_GZIP = path.join(TMP_DIR, 'quotes-gzip-source.duckdb');
+/** T100 多对象导出用：含全部 5 个备份对象的临时 DuckDB（独立文件，避免与 F11 源库锁冲突） */
+const TEST_DUCKDB_MULTI = path.join(TMP_DIR, 'quotes-multi.duckdb');
+/** T100 部分容错用：仅含 v_stock_qfq 的临时 DuckDB */
+const TEST_DUCKDB_SPARSE = path.join(TMP_DIR, 'quotes-sparse.duckdb');
 /** F11 用：恢复目标 DuckDB */
 const RESTORE_DUCKDB = path.join(TMP_DIR, 'quotes-restored.duckdb');
 const ORIGINAL_SQLITE_DB_PATH = process.env.SQLITE_DB_PATH;
@@ -54,6 +58,8 @@ const {
   runFullBackup,
   isQuoteBackupEnabled,
   _deleteOldBackups,
+  _retentionDaysFor,
+  QUOTE_BACKUP_OBJECTS,
   restoreSQLiteBackup,
 } = backupMod;
 
@@ -788,6 +794,136 @@ describe('backup_restore_sqlite — SDD §12.5 F10（SQLite 业务层备份恢�
     const missing = restoreSQLiteBackup('business.db.2000-01-01');
     expect(missing.success).toBe(false);
     expect(missing.error).toContain('备份文件不存在');
+  });
+});
+
+// ================================================================
+// T100 · 行情备份覆盖面（QUOTE_BACKUP_OBJECTS 多对象导出）
+//
+// 背景：原实现只导出 v_stock_qfq，raw_gbbq/raw_holidays/raw_symbol_class/v_etf_qfq
+// 不在备份内（Wave 10 前言遗留①）。本组真跑多对象临时库 → backupDuckDB →
+// 逐对象产物存在 + raw_gbbq 往返恢复行数一致；并验证逐对象容错与保留期放行。
+// ================================================================
+
+async function createMultiObjectDuckDB(file: string): Promise<Record<string, number>> {
+  const inst = await DuckDBInstance.create(file);
+  const conn = await inst.connect();
+  try {
+    await conn.runAndReadAll(DUCKDB_DDL);
+    await conn.runAndReadAll(`CREATE VIEW v_stock_qfq AS SELECT * FROM raw_daily`);
+    await conn.runAndReadAll(`CREATE VIEW v_etf_qfq AS SELECT * FROM raw_daily`);
+    await conn.runAndReadAll(`CREATE TABLE raw_gbbq (symbol VARCHAR, ex_date DATE, bonus_ratio DOUBLE)`);
+    await conn.runAndReadAll(`CREATE TABLE raw_holidays (date DATE, name VARCHAR)`);
+    await conn.runAndReadAll(`CREATE TABLE raw_symbol_class (symbol VARCHAR, class VARCHAR)`);
+    for (const r of DUCKDB_ROWS) {
+      await conn.runAndReadAll(
+        `INSERT INTO raw_daily VALUES ('${r.symbol}', DATE '${r.date}', ` +
+          `${r.close}, ${r.close * 1.01}, ${r.close * 0.99}, ${r.close}, 1000000, ${r.close * 1000000})`,
+      );
+    }
+    await conn.runAndReadAll(
+      `INSERT INTO raw_gbbq VALUES ('sh600001', DATE '2026-06-20', 0.3), ('sh600002', DATE '2026-06-21', 0.2)`,
+    );
+    await conn.runAndReadAll(`INSERT INTO raw_holidays VALUES (DATE '2026-10-01', '国庆')`);
+    await conn.runAndReadAll(
+      `INSERT INTO raw_symbol_class VALUES ('sh600001', 'stock'), ('sh510300', 'etf')`,
+    );
+    const counts: Record<string, number> = {};
+    for (const obj of QUOTE_BACKUP_OBJECTS) {
+      const res = await conn.runAndReadAll(`SELECT COUNT(*) AS c FROM ${obj}`);
+      counts[obj] = Number(res.getRows()[0][0]);
+    }
+    return counts;
+  } finally {
+    conn.closeSync();
+    inst.closeSync();
+  }
+}
+
+describe('T100 行情备份覆盖面 — QUOTE_BACKUP_OBJECTS 多对象导出', () => {
+  let sourceCounts: Record<string, number> = {};
+  let result: Awaited<ReturnType<typeof backupDuckDB>>;
+
+  beforeAll(async () => {
+    process.env.DUCKDB_PATH = TEST_DUCKDB_MULTI;
+    process.env.SQLITE_DB_PATH = TEST_DB;
+    ConfigStore.resetInstance();
+    ConfigStore.getInstance();
+
+    sourceCounts = await createMultiObjectDuckDB(TEST_DUCKDB_MULTI);
+    cleanupBackupDir();
+    result = await backupDuckDB();
+  }, 60000);
+
+  afterAll(() => {
+    if (ORIGINAL_DUCKDB_PATH !== undefined) {
+      process.env.DUCKDB_PATH = ORIGINAL_DUCKDB_PATH;
+    } else {
+      delete process.env.DUCKDB_PATH;
+    }
+    if (ORIGINAL_SQLITE_DB_PATH !== undefined) {
+      process.env.SQLITE_DB_PATH = ORIGINAL_SQLITE_DB_PATH;
+    } else {
+      delete process.env.SQLITE_DB_PATH;
+    }
+  });
+
+  it('全部 5 个对象都导出：exported 完整、failed 为空、产物逐个存在', () => {
+    expect(result.success, `DuckDB 多对象备份失败: ${result.error ?? ''}`).toBe(true);
+    expect(result.size!).toBeGreaterThan(0);
+    expect(result.exported).toEqual([...QUOTE_BACKUP_OBJECTS]);
+    expect(result.failed).toEqual([]);
+
+    const files = fs.readdirSync(TEST_BACKUP_DIR).filter((f) => f.endsWith('.parquet'));
+    expect(files).toHaveLength(QUOTE_BACKUP_OBJECTS.length);
+    for (const obj of QUOTE_BACKUP_OBJECTS) {
+      const hit = files.find((f) => f.startsWith(`${obj}.`));
+      expect(hit, `${obj} 应产出 parquet`).toBeDefined();
+      expect(fs.statSync(path.join(TEST_BACKUP_DIR, hit!)).size).toBeGreaterThan(0);
+    }
+  });
+
+  it('raw_gbbq 往返恢复：COPY FROM 恢复后行数与源库一致', async () => {
+    const files = fs.readdirSync(TEST_BACKUP_DIR);
+    const parquet = path.join(
+      TEST_BACKUP_DIR,
+      files.find((f) => f.startsWith('raw_gbbq.'))!,
+    );
+    const target = path.join(TMP_DIR, 'quotes-multi-restored.duckdb');
+    const inst = await DuckDBInstance.create(target);
+    const conn = await inst.connect();
+    try {
+      await conn.runAndReadAll(`CREATE TABLE raw_gbbq (symbol VARCHAR, ex_date DATE, bonus_ratio DOUBLE)`);
+      await conn.runAndReadAll(`COPY raw_gbbq FROM '${parquet}' (FORMAT PARQUET)`);
+      const res = await conn.runAndReadAll('SELECT COUNT(*) AS c FROM raw_gbbq');
+      expect(Number(res.getRows()[0][0])).toBe(sourceCounts['raw_gbbq']);
+      expect(sourceCounts['raw_gbbq']).toBe(2);
+    } finally {
+      conn.closeSync();
+      inst.closeSync();
+    }
+  }, 60000);
+
+  it('逐对象容错：源库仅含 v_stock_qfq 时部分成功不算整备份失败', async () => {
+    await createTempDuckDB(TEST_DUCKDB_SPARSE);
+    process.env.DUCKDB_PATH = TEST_DUCKDB_SPARSE;
+    try {
+      const r = await backupDuckDB();
+      expect(r.success).toBe(true);
+      expect(r.exported).toEqual(['v_stock_qfq']);
+      expect(r.failed).toEqual(
+        expect.arrayContaining(['v_etf_qfq', 'raw_gbbq', 'raw_holidays', 'raw_symbol_class']),
+      );
+    } finally {
+      process.env.DUCKDB_PATH = TEST_DUCKDB_MULTI;
+    }
+  }, 60000);
+
+  it('保留期：全部行情 parquet 对象名按 7 天，业务产物仍 30 天', () => {
+    for (const obj of QUOTE_BACKUP_OBJECTS) {
+      expect(_retentionDaysFor(`${obj}.2026-01-01.parquet`)).toBe(7);
+    }
+    expect(_retentionDaysFor('business.db.2026-01-01')).toBe(30);
   });
 });
 
