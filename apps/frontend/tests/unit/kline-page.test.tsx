@@ -50,6 +50,9 @@ import {
   computeSignalMarkerPositions,
   drawSignalMarker,
   computeTradeMarkerPositions,
+  TRADE_AGGREGATED_RADIUS,
+  TRADE_MARKER_GAP,
+  TRADE_MARKER_RADIUS,
   type KdjIndicatorResult,
   type MacdIndicatorResult,
   type MaIndicatorResult,
@@ -308,13 +311,36 @@ describe('T70 · K 线页数据链路', () => {
     const kdjTab = screen.getByTestId('kline-sub-tab-kdj');
     expect(macdTab).toHaveAttribute('aria-selected', 'true');
 
+    // 副图颜色图例随 Tab：默认 MACD 显 DIF / DEA 线 + 正柱 / 负柱
+    await waitFor(() => expect(screen.getByTestId('kline-sub-legend-macd')).toBeInTheDocument());
+    const macdLegend = screen.getByTestId('kline-sub-legend-macd');
+    expect(macdLegend).toHaveTextContent('DIF');
+    expect(macdLegend).toHaveTextContent('DEA');
+    expect(macdLegend).toHaveTextContent('正柱');
+    expect(macdLegend).toHaveTextContent('负柱');
+    // 图例与副图 Tab 在同一行容器内、紧贴左侧区域（不靠右对齐、不单独占下一行）；
+    // Tab 前有可见的「副图指标」文本
+    expect(macdLegend.parentElement).toContainElement(macdTab);
+    expect(macdLegend.parentElement).toContainElement(screen.getByText('副图指标'));
+    expect(macdLegend.style.marginLeft).toBe('');
+
     await user.click(rsiTab);
     await waitFor(() => expect(screen.getByTestId('kline-chart-stub')).toHaveAttribute('data-sub', 'rsi'));
     expect(rsiTab).toHaveAttribute('aria-selected', 'true');
     expect(macdTab).toHaveAttribute('aria-selected', 'false');
+    // RSI 单线无图例
+    expect(screen.queryByTestId('kline-sub-legend-rsi')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('kline-sub-legend-macd')).not.toBeInTheDocument();
 
     await user.click(kdjTab);
     await waitFor(() => expect(screen.getByTestId('kline-chart-stub')).toHaveAttribute('data-sub', 'kdj'));
+    // KDJ 显 K / D / J 三线图例，MACD 图例不再显示
+    await waitFor(() => expect(screen.getByTestId('kline-sub-legend-kdj')).toBeInTheDocument());
+    const kdjLegend = screen.getByTestId('kline-sub-legend-kdj');
+    expect(kdjLegend).toHaveTextContent('K');
+    expect(kdjLegend).toHaveTextContent('D');
+    expect(kdjLegend).toHaveTextContent('J');
+    expect(screen.queryByTestId('kline-sub-legend-macd')).not.toBeInTheDocument();
   });
 
   it('T70: MA 可隐藏（F-K3）', async () => {
@@ -819,6 +845,11 @@ describe('T152 · 交易标记页交互', () => {
     await waitFor(() => expect(screen.getByTestId('kline-chart-stub')).toBeInTheDocument());
     expect(screen.getByTestId('kline-chart-stub')).toHaveAttribute('data-show-trades', 'true');
 
+    // MA 图例与交易点图例合并在同一行容器内（同一行显示，不各占一段换行）
+    const legends = screen.getByTestId('kline-main-legends');
+    expect(within(legends).getByText('MA5')).toBeInTheDocument();
+    expect(within(legends).getByText('建仓')).toBeInTheDocument();
+
     await user.click(screen.getByLabelText('交易点'));
     await waitFor(() =>
       expect(screen.getByTestId('kline-chart-stub')).toHaveAttribute('data-show-trades', 'false'),
@@ -869,7 +900,7 @@ describe('T152 · 交易标记映射', () => {
     expect(withTrades[0].trades.map((t) => t.id)).toEqual([1, 2]);
   });
 
-  it('标记几何：单笔实心、同日多笔聚合为圆环', () => {
+  it('标记几何：单笔实心、同日多笔聚合为深底徽章', () => {
     const bars = buildChartBars(makeBars(10), 'day', [], undefined, [
       trade({ id: 1, marker_type: 'open' }),
       trade({ id: 2, trade_date: '2026-01-07', marker_type: 'reduce' }),
@@ -881,8 +912,68 @@ describe('T152 · 交易标记映射', () => {
     );
     expect(markers).toHaveLength(1);
     expect(markers[0].shape).toBe('aggregated');
-    expect(markers[0].radius).toBe(9);
+    expect(markers[0].radius).toBe(TRADE_AGGREGATED_RADIUS);
     expect(markers[0].trades).toHaveLength(2);
+  });
+
+  it('标记几何：买入侧徽章锚 low 下方、卖出侧锚 high 上方、混合聚合锚上方', () => {
+    // makeBars: 第 i 根 close=10+i*0.1，high=close+0.2，low=close-0.2（2026-01-05 起）
+    const bars = buildChartBars(makeBars(10), 'day', [], undefined, [
+      trade({ id: 1, trade_date: '2026-01-07', marker_type: 'open' }),
+      trade({ id: 2, trade_date: '2026-01-08', marker_type: 'reduce', trade_type: 'sell' }),
+      trade({ id: 3, trade_date: '2026-01-09', marker_type: 'add' }),
+      trade({ id: 4, trade_date: '2026-01-09', marker_type: 'close', trade_type: 'sell' }),
+    ]);
+    // toY 恒等映射（价格即像素）、toX 间距 100px 排除 lane 干扰
+    const markers = computeTradeMarkerPositions(
+      bars,
+      (index) => index * 100,
+      (value) => value,
+    );
+    expect(markers).toHaveLength(3);
+    const [open, reduce, mixed] = markers;
+
+    // 建仓（01-07，idx2）：low=10.0，中心 = low + GAP + R，方向向下
+    expect(open.side).toBe('below');
+    expect(open.shape).toBe('solid');
+    expect(open.y).toBeCloseTo(10.0 + TRADE_MARKER_GAP + TRADE_MARKER_RADIUS);
+
+    // 减仓（01-08，idx3）：high=10.5，中心 = high − GAP − R，方向向上
+    expect(reduce.side).toBe('above');
+    expect(reduce.shape).toBe('hollow');
+    expect(reduce.y).toBeCloseTo(10.5 - TRADE_MARKER_GAP - TRADE_MARKER_RADIUS);
+
+    // 同日混合（01-09，idx4）：聚合徽章统一锚上方，high=10.6
+    expect(mixed.side).toBe('above');
+    expect(mixed.shape).toBe('aggregated');
+    expect(mixed.radius).toBe(TRADE_AGGREGATED_RADIUS);
+    expect(mixed.y).toBeCloseTo(10.6 - TRADE_MARKER_GAP - TRADE_AGGREGATED_RADIUS);
+  });
+
+  it('标记几何：相邻徽章重叠时沿远离方向错层，互不重叠', () => {
+    const bars = buildChartBars(makeBars(10), 'day', [], undefined, [
+      trade({ id: 1, trade_date: '2026-01-07', marker_type: 'open' }),
+      trade({ id: 2, trade_date: '2026-01-08', marker_type: 'add' }),
+      trade({ id: 3, trade_date: '2026-01-09', marker_type: 'add' }),
+    ]);
+    // toX 间距仅 4px（远小于徽章直径 16px），三根 low 仅差 0.1 ⇒ 必然冲突
+    const markers = computeTradeMarkerPositions(
+      bars,
+      (index) => index * 4,
+      (value) => value,
+    );
+    expect(markers).toHaveLength(3);
+    expect(markers.every((m) => m.side === 'below')).toBe(true);
+    // 买入侧统一向下错层：y 严格递增，且任意两徽章垂直不重叠
+    expect(markers[1].y).toBeGreaterThan(markers[0].y);
+    expect(markers[2].y).toBeGreaterThan(markers[1].y);
+    for (let i = 0; i < markers.length; i++) {
+      for (let j = i + 1; j < markers.length; j++) {
+        expect(Math.abs(markers[i].y - markers[j].y)).toBeGreaterThanOrEqual(
+          markers[i].radius + markers[j].radius,
+        );
+      }
+    }
   });
 
   it('mapTradesToBars：多笔交易跨多个桶时各自归入正确的桶', () => {

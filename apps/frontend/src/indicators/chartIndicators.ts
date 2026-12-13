@@ -334,12 +334,15 @@ export const KDJ_INDICATOR: IndicatorTemplate<KdjIndicatorResult> = createKdjInd
 /**
  * 交易标记 —— 主图叠加（T152 / SDD_v3 §9.9）
  *
- * 视觉规格（ui-spec §7）：
- * - 圆形（区别于信号三角形）；半径 4px
- * - 建仓 / 清仓 = 实心圆；加仓 / 减仓 = 空心圆
+ * 视觉规格（ui-spec §7，2026-12-13 徽章化修订）：
+ * - 圆形徽章（区别于信号三角形），挂在 K 线外侧：买入侧在 `low` 下方、
+ *   卖出侧在 `high` 上方，不压蜡烛实体（与信号三角形同款锚定思路）
+ * - 建仓 / 清仓 = 实心徽章（方向色填充 + 深底单字）；加仓 / 减仓 = 深底徽章
+ *   （方向色描边 + 同色单字）；单字 / 笔数嵌在徽章内，不再外挂浮字
  * - 建仓 / 加仓 = 红 `COLORS.candleUp`；减仓 / 清仓 = 绿 `COLORS.candleDown`
- * - 外描边 1px `COLORS.cardBg`
- * - 同日多笔聚合成 1 个 9px 空心圆环；同向取方向色，混合方向用 `COLORS.info`
+ * - 同日多笔聚合成 1 个 20px 深底徽章（内显笔数）；同向取方向色并按方向侧
+ *   锚定，混合方向用 `COLORS.info` 并锚定上方
+ * - 相邻徽章横向重叠时沿远离 K 线方向错层（lane 避让）
  */
 export const TRADE_INDICATOR: IndicatorTemplate<TradeMarkerIndicatorResult> = {
   name: 'APP_TRADE',
@@ -356,12 +359,6 @@ export const TRADE_INDICATOR: IndicatorTemplate<TradeMarkerIndicatorResult> = {
       (value) => yAxis.convertToPixel(value),
     );
     markers.forEach((marker) => drawTradeMarker(ctx, marker));
-
-    // 标记旁的中文单字（建 / 加 / 减 / 清）—— 右边界取**最后一根可见 K 线**，
-    // 越过它就会压到右侧价格轴 ⇒ 交给布局函数自动改到标记左侧。
-    const visible = chart.getVisibleRange();
-    const rightBoundary = xAxis.convertToPixel(visible.to) - 6;
-    computeTradeMarkerLabels(markers, { rightBoundary }).forEach((label) => drawTradeMarkerLabel(ctx, label));
     return false;
   },
 };
@@ -376,6 +373,12 @@ export const PATTERN_MARKER_RADIUS = 3;
 export const PATTERN_LINE_DASH: [number, number] = [4, 3];
 /** 形态标注颜色（中性 info，不暗示买卖方向） */
 export const PATTERN_COLOR = COLORS.info;
+/** 形态标签字色：`info` 蓝在深色画布上偏暗，改用亮蓝保证压蜡烛时可读 */
+export const PATTERN_LABEL_COLOR = COLORS.ma10;
+/** 形态标签字号（px）*/
+export const PATTERN_LABEL_FONT_SIZE = 13;
+/** 形态标签中心距颈线的垂直偏移（px）：双顶在颈线上方、双底在颈线下方 */
+export const PATTERN_LABEL_OFFSET = 15;
 
 /** 形态结果类型（calc 只搬运，不在前端计算） */
 export interface PatternIndicatorResult {
@@ -466,19 +469,33 @@ export function createPatternIndicator(getBars?: BarsProvider): IndicatorTemplat
             ctx.stroke();
           }
 
-          // 文字标签（半透明底色，避免压在蜡烛上读不清）
+          // 文字标签：不透明深底描边徽章 + 亮色粗体字。旧版为 11px 蓝字配 82% 半透明底，
+          // 压在红绿蜡烛上对比不足、看不清；改不透明底后即使与蜡烛重叠也能读清，
+          // 并上下偏移 PATTERN_LABEL_OFFSET 让出颈线虚线本身。
           const label = geometry.label;
           const labelX = (x1 + xc) / 2;
-          const labelY = pattern.kind === 'double_top' ? yNeck - 7 : yNeck + 7;
-          ctx.font = '11px sans-serif';
+          const labelY =
+            yNeck + (pattern.kind === 'double_top' ? -PATTERN_LABEL_OFFSET : PATTERN_LABEL_OFFSET);
+          ctx.font = `600 ${PATTERN_LABEL_FONT_SIZE}px sans-serif`;
           ctx.textAlign = 'center';
-          ctx.textBaseline = pattern.kind === 'double_top' ? 'bottom' : 'top';
+          ctx.textBaseline = 'middle';
           const textWidth = ctx.measureText(label).width;
-          ctx.globalAlpha = 0.82;
+          const chipW = textWidth + 14;
+          const chipH = 20;
+          const chipX = labelX - chipW / 2;
+          const chipY = labelY - chipH / 2;
+          ctx.beginPath();
+          if (typeof ctx.roundRect === 'function') {
+            ctx.roundRect(chipX, chipY, chipW, chipH, 4);
+          } else {
+            ctx.rect(chipX, chipY, chipW, chipH);
+          }
           ctx.fillStyle = COLORS.chartBg;
-          ctx.fillRect(labelX - textWidth / 2 - 2, labelY - 12, textWidth + 4, 14);
-          ctx.globalAlpha = 1;
-          ctx.fillStyle = PATTERN_COLOR;
+          ctx.fill();
+          ctx.strokeStyle = PATTERN_COLOR;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.fillStyle = PATTERN_LABEL_COLOR;
           ctx.fillText(label, labelX, labelY);
 
           ctx.restore();
@@ -498,22 +515,35 @@ export type TradeMarkerShape = 'solid' | 'hollow' | 'aggregated';
 export interface TradeMarkerGeometry {
   index: number;
   date: string;
+  /** 徽章中心 x（像素，K 线中心）*/
   x: number;
+  /** 徽章中心 y（像素）：买入侧在 low 下方、卖出侧在 high 上方（见 computeTradeMarkerPositions）*/
   y: number;
+  /** 徽章所在侧：`below` = K 线下方（买入侧）、`above` = 上方（卖出侧 / 混合聚合）*/
+  side: 'below' | 'above';
   color: string;
-  /** 单个标记：实心 / 空心；聚合标记：aggregated */
+  /** 单个徽章：实心（建/清）/ 深底空心（加/减）；聚合标记：aggregated */
   shape: TradeMarkerShape;
+  /** 徽章半径（px）*/
   radius: number;
   /** 这根 K 线里全部交易（明细面板 / hover 用）*/
   trades: TradeMarker[];
 }
 
-/** 交易标记半径（px）*/
-export const TRADE_MARKER_RADIUS = 4;
-/** 同日多笔聚合圆环半径（px）*/
-export const TRADE_AGGREGATED_RADIUS = 9;
-/** 交易标记外描边宽度（px）*/
+/** 交易徽章半径（px，单笔）—— 直径 16px，容纳 11px 单字 */
+export const TRADE_MARKER_RADIUS = 8;
+/** 同日多笔聚合徽章半径（px）—— 直径 20px，容纳两位数笔数 */
+export const TRADE_AGGREGATED_RADIUS = 10;
+/** 徽章边缘与 K 线影线端之间的间隙（px，像素偏移不随价格轴缩放）*/
+export const TRADE_MARKER_GAP = 6;
+/** 徽章错层时每层追加的间隙（px）：层中心距 = 两徽章半径之和 + 本值 */
+export const TRADE_BADGE_LANE_GAP = 2;
+/** 实心徽章外描边宽度（px）*/
 export const TRADE_MARKER_STROKE_WIDTH = 1;
+/** 深底（空心）徽章描边宽度（px）*/
+export const TRADE_BADGE_HOLLOW_STROKE_WIDTH = 2;
+/** 徽章内单字字号（px）*/
+export const TRADE_BADGE_FONT_SIZE = 11;
 /** 点击命中交易标记的像素容差（移动端手指更大，取 14）*/
 export const TRADE_MARKER_HIT_RADIUS = 14;
 
@@ -534,16 +564,44 @@ function tradeMarkerDirectionColor(trades: TradeMarker[]): string {
   return hasBuy ? TRADE_BUY_COLOR : TRADE_SELL_COLOR;
 }
 
-function tradeMarkerAnchorPrice(trades: TradeMarker[]): number {
-  // 单笔用该笔复权价；多笔聚合成一个锚点时取算术平均（不能只取第一笔，否则同日第二笔的价格会被吞掉）
-  const valid = trades.filter((trade) => Number.isFinite(trade.adj_price));
-  if (valid.length === 0) return Number.NaN;
-  const sum = valid.reduce((acc, trade) => acc + trade.adj_price, 0);
-  return sum / valid.length;
+/** 脏数据守卫：至少有一笔的复权价是有限数（徽章不再用 adj_price 定 y，仅防无价格信息的脏数据）*/
+function hasFiniteAdjPrice(trades: TradeMarker[]): boolean {
+  return trades.some((trade) => Number.isFinite(trade.adj_price));
+}
+
+/** 徽章包围盒（lane 避让用；纯函数，便于单测）*/
+function badgeRect(marker: { x: number; y: number; radius: number }): {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+} {
+  return {
+    left: marker.x - marker.radius,
+    right: marker.x + marker.radius,
+    top: marker.y - marker.radius,
+    bottom: marker.y + marker.radius,
+  };
+}
+
+function badgeRectsOverlap(
+  a: { left: number; right: number; top: number; bottom: number },
+  b: { left: number; right: number; top: number; bottom: number },
+): boolean {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
 
 /**
- * 计算所有交易标记的绘制位置（同日多笔聚合为一个 9px 空心圆环）
+ * 计算所有交易徽章的绘制位置（同日多笔聚合为一个 20px 深底徽章）
+ *
+ * 锚定规则（ui-spec §7 徽章化修订，与信号三角形同思路）：
+ * - 买入侧（纯买：建仓/加仓）→ `bar.low` 下方；卖出侧（纯卖：减仓/清仓）
+ *   与混合方向聚合 → `bar.high` 上方
+ * - 中心距影线端 = `TRADE_MARKER_GAP + radius`（像素偏移，不随价格轴缩放）
+ * - 相邻徽章横向重叠时沿远离 K 线方向逐层错开（lane 0/1/2…），保证不互叠
+ *
+ * ⚠️ `adj_price` 不再决定 y（仅作脏数据守卫：全部交易价格都非有限数时跳过，
+ *    避免画出无价格信息支撑的徽章）；成交价由 hover / 明细面板展示。
  *
  * @param toX 下标 → 屏幕 x（klinecharts 的 xAxis.convertToPixel）
  * @param toY 价格 → 屏幕 y（klinecharts 的 yAxis.convertToPixel）
@@ -558,8 +616,14 @@ export function computeTradeMarkerPositions(
     const trades = bar.trades ?? [];
     if (trades.length === 0) return;
 
-    const anchor = tradeMarkerAnchorPrice(trades);
-    if (!Number.isFinite(anchor)) return;
+    // 脏数据守卫：全部 adj_price 都非有限数 ⇒ 跳过（徽章无价格信息支撑）
+    if (!hasFiniteAdjPrice(trades)) return;
+
+    const hasBuy = trades.some((trade) => TRADE_BUY_MARKER_TYPES.has(trade.marker_type));
+    const hasSell = trades.some((trade) => !TRADE_BUY_MARKER_TYPES.has(trade.marker_type));
+    const side: TradeMarkerGeometry['side'] = hasBuy && !hasSell ? 'below' : 'above';
+    const anchorPrice = side === 'below' ? bar.low : bar.high;
+    if (!Number.isFinite(anchorPrice)) return;
 
     const isSingle = trades.length === 1;
     const shape: TradeMarkerShape = isSingle
@@ -567,58 +631,86 @@ export function computeTradeMarkerPositions(
         ? 'solid'
         : 'hollow'
       : 'aggregated';
+    const radius = isSingle ? TRADE_MARKER_RADIUS : TRADE_AGGREGATED_RADIUS;
+    const dir = side === 'below' ? 1 : -1;
+    const baseY = toY(anchorPrice) + dir * (TRADE_MARKER_GAP + radius);
 
-    result.push({
+    const marker: TradeMarkerGeometry = {
       index,
       date: bar.date,
       x: toX(index),
-      y: toY(anchor),
+      y: baseY,
+      side,
       color: tradeMarkerDirectionColor(trades),
       shape,
-      radius: isSingle ? TRADE_MARKER_RADIUS : TRADE_AGGREGATED_RADIUS,
+      radius,
       trades,
-    });
+    };
+
+    // Lane 避让：与已放置徽章重叠 ⇒ 沿远离 K 线方向逐层下移/上移，
+    // 直到包围盒不再重叠（步距按两徽章半径之和 + 间隙，保证终止）。
+    let placed = marker;
+    for (let lane = 1; lane <= 20; lane++) {
+      const conflict = result.find((other) => badgeRectsOverlap(badgeRect(placed), badgeRect(other)));
+      if (!conflict) break;
+      const step = placed.radius + conflict.radius + TRADE_BADGE_LANE_GAP;
+      placed = { ...placed, y: placed.y + dir * step };
+    }
+    result.push(placed);
   });
   return result;
 }
 
-/** 在 canvas 上画一个交易标记（实心圆 / 空心圆 / 聚合圆环）*/
+/**
+ * 在 canvas 上画一个交易徽章（实心 / 深底空心 / 聚合），单字嵌在徽章内。
+ *
+ * - `solid`（建/清）：方向色填充 + 白描边，字用深底色（`COLORS.chartBg`）
+ * - `hollow`（加/减）与 `aggregated`：深底填充 + 方向色描边，字用方向色
+ */
 export function drawTradeMarker(ctx: CanvasRenderingContext2D, marker: TradeMarkerGeometry): void {
+  const text = tradeMarkerLabelText(marker);
   ctx.save();
-  ctx.lineWidth = TRADE_MARKER_STROKE_WIDTH;
-  ctx.strokeStyle = COLORS.cardBg;
+  // 🔴 虚线状态不能继承：网格线以 [4,4] 虚线绘制且库不保证在指标间重置，
+  //    MA 移除/重建改变绘制顺序后徽章描边会被泄漏的虚线污染（实测 dash=[4,4]）。
+  ctx.setLineDash([]);
   ctx.beginPath();
   ctx.arc(marker.x, marker.y, marker.radius, 0, Math.PI * 2);
 
+  let textColor: string;
   if (marker.shape === 'solid') {
     ctx.fillStyle = marker.color;
     ctx.fill();
+    ctx.lineWidth = TRADE_MARKER_STROKE_WIDTH;
+    ctx.strokeStyle = COLORS.cardBg;
     ctx.stroke();
-  } else if (marker.shape === 'hollow') {
-    ctx.fillStyle = COLORS.chartBg;
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = marker.color;
-    ctx.stroke();
+    textColor = COLORS.chartBg;
   } else {
     ctx.fillStyle = COLORS.chartBg;
     ctx.fill();
-    ctx.lineWidth = 2;
+    ctx.lineWidth = TRADE_BADGE_HOLLOW_STROKE_WIDTH;
     ctx.strokeStyle = marker.color;
     ctx.stroke();
+    textColor = marker.color;
+  }
+
+  if (text) {
+    ctx.fillStyle = textColor;
+    ctx.font = `600 ${TRADE_BADGE_FONT_SIZE}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, marker.x, marker.y);
   }
   ctx.restore();
 }
 
 /* ------------------------------------------------------------------ *
- * 交易标记旁的中文文字（owner 定稿：只用单字「建 / 加 / 减 / 清」）
+ * 徽章内中文单字（owner 定稿：只用单字「建 / 加 / 减 / 清」）
  * ------------------------------------------------------------------ */
 
 /**
- * 标记类型 → **单字**文字
+ * 标记类型 → **单字**文字（徽章内嵌，不再外挂浮字）
  *
- * ⚠️ owner 明确要求**不带「仓」字**（即 `建/加/减/清`，不是 `建仓/加仓/…`）——
- *    图上文字要短，才能贴在标记旁而不挤占蜡烛。
+ * ⚠️ owner 明确要求**不带「仓」字**（即 `建/加/减/清`，不是 `建仓/加仓/…`）。
  */
 export const TRADE_MARKER_LABELS: Record<TradeMarker['marker_type'], string> = {
   open: '建',
@@ -627,136 +719,16 @@ export const TRADE_MARKER_LABELS: Record<TradeMarker['marker_type'], string> = {
   close: '清',
 };
 
-/** 文字字号（px）*/
-export const TRADE_LABEL_FONT_SIZE = 11;
-/** 单字宽度估算（px）—— 布局避让用，无需真实 measureText */
-export const TRADE_LABEL_CHAR_WIDTH = 11;
-/** 文字底色块高度（px）*/
-export const TRADE_LABEL_HEIGHT = 13;
-/** 文字与标记边缘的间距（px）*/
-export const TRADE_LABEL_GAP = 3;
-
 /**
- * 发生横向重叠时依次尝试的**纵向偏移**（px）—— 上下错行避让
- *
- * 第 0 项 -1 是「与标记圆心基本齐平」（视觉上贴在标记旁），
- * 后面几项按 ±15px 逐层错开；仍全部冲突时退回第一项（宁可叠，也不丢信息）。
- */
-export const TRADE_LABEL_LANE_OFFSETS: readonly number[] = [-1, -16, 16, -31, 31];
-
-/** 一条待绘制的标记文字 */
-export interface TradeMarkerLabel {
-  index: number;
-  text: string;
-  /** 文字锚点 x：`align === 'left'` 是左边界，`right` 是右边界 */
-  x: number;
-  /** 文字垂直中心 y */
-  y: number;
-  align: 'left' | 'right';
-  color: string;
-  /** 估算宽度（px）*/
-  width: number;
-}
-
-/**
- * 标记对应的文字
+ * 徽章内对应的文字
  *
  * - 单笔：`建 / 加 / 减 / 清`
- * - 同日多笔（聚合圆环）：**笔数**（例如 `3`）—— 此时没有单一方向字可用
+ * - 同日多笔（聚合徽章）：**笔数**（例如 `3`）—— 此时没有单一方向字可用
  */
 export function tradeMarkerLabelText(marker: TradeMarkerGeometry): string {
   if (marker.shape === 'aggregated') return String(marker.trades.length);
   const type = marker.trades[0]?.marker_type;
   return type ? (TRADE_MARKER_LABELS[type] ?? '') : '';
-}
-
-/** 文字的包围盒（碰撞检测用）*/
-function labelRect(label: Pick<TradeMarkerLabel, 'x' | 'y' | 'align' | 'width'>): {
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-} {
-  const left = label.align === 'left' ? label.x : label.x - label.width;
-  return {
-    left,
-    right: left + label.width,
-    top: label.y - TRADE_LABEL_HEIGHT / 2,
-    bottom: label.y + TRADE_LABEL_HEIGHT / 2,
-  };
-}
-
-function rectsOverlap(
-  a: { left: number; right: number; top: number; bottom: number },
-  b: { left: number; right: number; top: number; bottom: number },
-): boolean {
-  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-}
-
-/**
- * 计算标记文字的绘制位置（**纯函数**，便于单测）
- *
- * 规则：
- * 1. 默认贴在标记**右侧**；若文字右边界会越过 `rightBoundary`（最后一根可见 K 线，
- *    再往右就是价格轴）⇒ 改到标记**左侧**（`align: 'right'`）；
- * 2. 与已放置的文字包围盒冲突 ⇒ 依次换用 `TRADE_LABEL_LANE_OFFSETS` 的上下错行；
- * 3. 没有文字（例如脏数据里的未知 `marker_type`）直接跳过。
- *
- * ⚠️ 设计取舍：文字**常显**而不是 hover 才显示 ——
- *    买点标记本身就是「复盘时一眼要看见」的信息，藏到 hover 等于没有；
- *    用「小字号 + 半透明底色 + 上下错行」解决密集区的可读性。
- */
-export function computeTradeMarkerLabels(
-  markers: readonly TradeMarkerGeometry[],
-  options: { rightBoundary?: number } = {},
-): TradeMarkerLabel[] {
-  const rightBoundary = Number.isFinite(options.rightBoundary)
-    ? (options.rightBoundary as number)
-    : Number.POSITIVE_INFINITY;
-  const labels: TradeMarkerLabel[] = [];
-
-  markers.forEach((marker) => {
-    const text = tradeMarkerLabelText(marker);
-    if (!text) return;
-
-    const width = text.length * TRADE_LABEL_CHAR_WIDTH;
-    const gap = marker.radius + TRADE_LABEL_GAP;
-    const useRight = marker.x + gap + width <= rightBoundary;
-    const align: 'left' | 'right' = useRight ? 'left' : 'right';
-    const x = useRight ? marker.x + gap : marker.x - gap;
-
-    let y = marker.y + TRADE_LABEL_LANE_OFFSETS[0];
-    for (const offset of TRADE_LABEL_LANE_OFFSETS) {
-      const candidate = { x, y: marker.y + offset, align, width };
-      if (!labels.some((placed) => rectsOverlap(labelRect(candidate), labelRect(placed)))) {
-        y = candidate.y;
-        break;
-      }
-    }
-
-    labels.push({ index: marker.index, text, x, y, align, color: marker.color, width });
-  });
-
-  return labels;
-}
-
-/** 在 canvas 上画一条标记文字（半透明底色 + 标记同色文字）*/
-export function drawTradeMarkerLabel(ctx: CanvasRenderingContext2D, label: TradeMarkerLabel): void {
-  const left = label.align === 'left' ? label.x : label.x - label.width;
-  const top = label.y - TRADE_LABEL_HEIGHT / 2;
-
-  ctx.save();
-  // 半透明底色：压住背后的蜡烛 / 网格线，避免文字与 K 线图形打架
-  ctx.globalAlpha = 0.82;
-  ctx.fillStyle = COLORS.chartBg;
-  ctx.fillRect(left - 1, top, label.width + 2, TRADE_LABEL_HEIGHT);
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = label.color;
-  ctx.font = `${TRADE_LABEL_FONT_SIZE}px sans-serif`;
-  ctx.textAlign = label.align;
-  ctx.textBaseline = 'middle';
-  ctx.fillText(label.text, label.x, label.y);
-  ctx.restore();
 }
 
 /**
