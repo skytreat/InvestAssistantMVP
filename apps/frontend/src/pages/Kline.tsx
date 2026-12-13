@@ -555,7 +555,8 @@ export default function Kline() {
         此前是 `<h2>`，真浏览器 axe 的 `page-has-heading-one`（moderate）会判本页无 h1。
         样式沿用全站统一的 `titleStyle`（`theme/styles.ts`，24px/700）。
       */}
-      <h1 style={titleStyle}>K 线图</h1>
+      {/* 紧凑化：本页标题间距收窄，让图表尽量靠近屏幕左上角（h1 语义不变） */}
+      <h1 style={{ ...titleStyle, marginBottom: SPACING.gapTight }}>K 线图</h1>
       {/* T79 ④：深层页面的面包屑（祖先可点击，当前标的为末项）；
           右侧同行放当前标的的代码+名称+自选按钮（原在图表上方标题块，已上移） */}
       <div
@@ -596,7 +597,7 @@ export default function Kline() {
           display: 'flex',
           gap: 12,
           alignItems: 'center',
-          marginBottom: SPACING.gapRelaxed,
+          marginBottom: SPACING.gapTight,
           flexWrap: 'wrap',
         }}
       >
@@ -711,6 +712,24 @@ export default function Kline() {
             显示 MA({params.ma.periods.join('/')})
           </label>
         </div>
+        {/* MA legend 并入控制行（不单独占行）：开关打开且有数据时就在开关旁标色值 */}
+        {showMa && bars.length > 0 && (
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 }}>
+            {params.ma.periods.map((p, i) => (
+              <span key={p} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    width: 16,
+                    height: 2,
+                    background: MA_LINE_STYLES[i]?.color ?? '#999',
+                  }}
+                />
+                MA{p}
+              </span>
+            ))}
+          </div>
+        )}
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           <input
             id="kline-checkbox-trades"
@@ -723,6 +742,32 @@ export default function Kline() {
             交易点
           </label>
         </div>
+        {/* 交易点 legend 同样并入控制行（开关打开且有交易点时显示） */}
+        {showTrades && trades.length > 0 && (
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 }}>
+            {[
+              { label: '建仓', color: TRADE_BUY_COLOR, filled: true, ring: false },
+              { label: '加仓', color: TRADE_BUY_COLOR, filled: false, ring: false },
+              { label: '减仓', color: TRADE_SELL_COLOR, filled: false, ring: false },
+              { label: '清仓', color: TRADE_SELL_COLOR, filled: true, ring: false },
+              { label: '同日多笔', color: TRADE_MIXED_COLOR, filled: false, ring: true },
+            ].map((item) => (
+              <span key={item.label} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    width: item.ring ? 12 : 8,
+                    height: item.ring ? 12 : 8,
+                    borderRadius: '50%',
+                    border: `2px solid ${item.color}`,
+                    background: item.filled ? item.color : 'transparent',
+                  }}
+                />
+                {item.label}
+              </span>
+            ))}
+          </div>
+        )}
         <button
           onClick={applySymbol}
           disabled={loading}
@@ -756,31 +801,12 @@ export default function Kline() {
         )}
       </div>
 
-      {/* MA legend 上移至控制行下方（与「显示 MA」开关就近，不再贴在图表上方） */}
-      {showMa && bars.length > 0 && (
-        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 8, fontSize: 12 }}>
-          {params.ma.periods.map((p, i) => (
-            <span key={p} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <span
-                style={{
-                  display: 'inline-block',
-                  width: 16,
-                  height: 2,
-                  background: MA_LINE_STYLES[i]?.color ?? '#999',
-                }}
-              />
-              MA{p}
-            </span>
-          ))}
-        </div>
-      )}
-
       {/* 🔴 T71：指标参数面板 —— 改参数即时重绘，**零网络请求** */}
       {/* 副图 Tab（MACD / RSI / KDJ）—— 放在指标参数前面，先选指标再看其参数；桌面端与移动端都可切换（F-K5）*/}
       <div
         role="tablist"
         aria-label="副图指标"
-        style={{ display: 'flex', gap: SPACING.gapBase, marginBottom: SPACING.gapBase }}
+        style={{ display: 'flex', gap: SPACING.gapBase, marginBottom: SPACING.gapTight }}
       >
         {SUB_OPTIONS.map((opt) => (
           <button
@@ -790,7 +816,7 @@ export default function Kline() {
             data-testid={`kline-sub-tab-${opt.value}`}
             onClick={() => setSubIndicator(opt.value)}
             style={{
-              padding: '6px 16px',
+              padding: '4px 12px',
               fontSize: TYPO.smallSize,
               border: `1px solid ${subIndicator === opt.value ? COLORS.brand : COLORS.borderMedium}`,
               borderRadius: RADIUS.sm,
@@ -822,31 +848,6 @@ export default function Kline() {
         )
       ) : (
         <>
-          {showTrades && trades.length > 0 && (
-            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 8, fontSize: 12 }}>
-              {[
-                { label: '建仓', color: TRADE_BUY_COLOR, filled: true, ring: false },
-                { label: '加仓', color: TRADE_BUY_COLOR, filled: false, ring: false },
-                { label: '减仓', color: TRADE_SELL_COLOR, filled: false, ring: false },
-                { label: '清仓', color: TRADE_SELL_COLOR, filled: true, ring: false },
-                { label: '同日多笔', color: TRADE_MIXED_COLOR, filled: false, ring: true },
-              ].map((item) => (
-                <span key={item.label} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <span
-                    style={{
-                      display: 'inline-block',
-                      width: item.ring ? 12 : 8,
-                      height: item.ring ? 12 : 8,
-                      borderRadius: '50%',
-                      border: `2px solid ${item.color}`,
-                      background: item.filled ? item.color : 'transparent',
-                    }}
-                  />
-                  {item.label}
-                </span>
-              ))}
-            </div>
-          )}
           <Suspense fallback={<Spinner label="加载图表..." />}>
             <KlineChart
               symbol={symbol}
