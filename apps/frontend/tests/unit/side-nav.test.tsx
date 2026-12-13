@@ -28,31 +28,28 @@ import { useUserStore } from '../../src/store/user';
  * ------------------------------------------------------------------ */
 
 /**
- * ux_v2 §1-2 业务流顺序（裁决 D-11）
- *
- * ⚠️ ux_v2 §1-2 的建议顺序是「仪表盘 → 交易录入 → 条件选股 → K线图 → 策略信号 → 交易复盘 → 管理员」，
- *    T74 追加的「候选池」按 PRD §5.8 #7 放在「交易复盘」与「设置」之间。
+ * 2026-12-13 owner 导航重组后的三大分组顺序（替代 ux_v2 §1-2 旧顺序）：
+ * ① 交易与持仓（记账看盘主循环）→ ② 策略研究（研究漏斗+验证+评估）→ ③ 数据与系统。
+ * 「策略配置」已并入 /settings（页内「组合策略」Tab）⇒ 不再是独立入口。
  */
 const UX_ORDER = [
+  // ① 交易与持仓
   '仪表盘',
   '交易录入',
-  '条件选股',
-  'K线图',
-  '策略信号',
   '交易复盘',
   '收益',
+  'K线图',
+  // ② 策略研究（发现→跟踪→沉淀→纸面验证→模拟回测→事后评估）
+  '条件选股',
+  '策略信号',
   '候选池',
-  // PA-13/PA-14：纸面账户（只读账本 + 手动切阶段），并入「交易与持仓」组
   '纸面账户',
-  // 固定起点多策略模拟回测（独立于纸面账户）
   '模拟回测',
-  // V3.8 T143/T144：「券商对账」（adminOnly，SDD_v3 §10.3），默认测试用户 role=admin 可见
-  '券商对账',
-  '设置',
-  // V3.8 T148/T150：策略有效性 / 组合体检（PRD_v3 §4/§5，置于「管理员」之前）
-  // ⚠️ 「策略配置」已于 2026-11-13 并入 /settings（页内「组合策略」Tab）⇒ 不再是独立入口
   '策略有效性',
+  // ③ 数据与系统（券商对账/管理员为 adminOnly，默认测试用户 role=admin 可见）
+  '券商对账',
   '组合体检',
+  '设置',
   '管理员',
 ];
 
@@ -184,14 +181,14 @@ describe('T76 ① · 桌面左侧导航栏（PRD §5.8 #7）', () => {
 });
 
 /**
- * UX-12 · 导航分组标题（owner 决策 Q6：「只加分组标题、不改顺序」）
+ * UX-12 · 导航分组标题（2026-12-13 owner 重组为三大分组）
  *
  * ⚠️ 原有用例 `navLabels()` 取的是 `getAllByRole('link')` —— 分组标题是 `<h3>`、
  *    **不是 link**，故「链接顺序」断言天然不受影响（无需改写成「过滤标题」的新断言）。
  *    这里额外断言：标题按业务域顺序出现、且不是可点击项。
  */
 describe('UX-12 · 导航分组标题', () => {
-  const NAV_GROUPS = ['投资', '研究', '交易与持仓', '券商', '策略与设置', '组合与管理'];
+  const NAV_GROUPS = ['交易与持仓', '策略研究', '数据与系统'];
 
   /** 取导航内的分组标题（按 DOM 顺序）*/
   function groupTitles(nav: HTMLElement): string[] {
@@ -220,22 +217,18 @@ describe('UX-12 · 导航分组标题', () => {
       // 标题内部没有链接；也不能用标题文案点到链接
       expect(within(h).queryByRole('link')).toBeNull();
     }
-    expect(screen.queryByRole('link', { name: '投资' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '交易与持仓' })).not.toBeInTheDocument();
     // href 不变（抽查分组两侧的入口）
     expect(screen.getByRole('link', { name: '仪表盘' })).toHaveAttribute('href', '/');
     expect(screen.getByRole('link', { name: '组合体检' })).toHaveAttribute('href', '/portfolio/risk-check');
   });
 
-  it('非管理员：全 adminOnly 的「券商」组不渲染标题（不留下空分组）', () => {
+  it('非管理员：adminOnly 条目被过滤，但含普通用户条目的「数据与系统」组标题保留', () => {
     renderWithRouter(<SideNav items={NAV_ITEMS} isAdmin={false} />);
 
-    expect(groupTitles(screen.getByTestId('side-nav'))).toEqual([
-      '投资',
-      '研究',
-      '交易与持仓',
-      '策略与设置',
-      '组合与管理',
-    ]);
+    expect(groupTitles(screen.getByTestId('side-nav'))).toEqual(['交易与持仓', '策略研究', '数据与系统']);
+    expect(screen.queryByRole('link', { name: '券商对账' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '管理员' })).not.toBeInTheDocument();
   });
 
   it('每个分组容器有独立的浅底色（桌面侧栏）', () => {
@@ -282,7 +275,7 @@ describe('UX-12 · 导航分组标题', () => {
     await user.click(screen.getByRole('button', { name: '打开导航菜单' }));
     const menu = screen.getByRole('navigation', { name: '主导航' });
 
-    expect(groupTitles(menu)).toEqual(['投资', '研究', '交易与持仓', '策略与设置', '组合与管理']);
+    expect(groupTitles(menu)).toEqual(['交易与持仓', '策略研究', '数据与系统']);
     expect(navLabels(menu)).toEqual(UX_ORDER.filter((l) => l !== '券商对账' && l !== '管理员'));
   });
 });

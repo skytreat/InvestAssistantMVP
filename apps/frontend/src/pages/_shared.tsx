@@ -52,48 +52,43 @@ const linkStyle: React.CSSProperties = navLinkStyle;
 const activeLinkStyle: React.CSSProperties = navLinkActiveStyle;
 
 /**
- * 主导航入口清单（T76 ⑤ · ux_v2 §1-2 业务流顺序 · 裁决 D-11）
- *
- * 顺序 = **仪表盘 → 交易录入 → 条件选股 → K线图 → 策略信号 → 交易复盘 → 候选池 → 设置 → 管理员**
- *
- * ⚠️ T74 只加入口不重排；**T76 按 ux_v2 §1-2 重排**（原顺序把「策略信号」排在「K线图」之前，
- *    与业务流「记交易 → 看持仓 → 跑策略 → 看K线 → 选股 → 复盘」相反）。
- *    ux_v2 §1-2 建议的顺序是：仪表盘 → 交易录入 → 条件选股 → K线图 → 策略信号 → 交易复盘 → 管理员；
- *    T74 追加的「候选池」按 PRD §5.8 #7 放在「交易复盘」与「设置」之间。
+ * 主导航入口清单（2026-12-13 owner 重组为三大分组，见下方数组注释）
  *
  * ⚠️ **这一份是顶栏与左侧栏的唯一起点** —— 两侧渲染的是同一个数组，
  *    故 A4「侧栏与顶栏顺序一致」是结构上必然成立，而不是靠两处手工同步。
  *
- * ⚠️ UX-12（owner 决策 Q6）：**只加分组标题、不改顺序**。
- *    `group` 仅标记**相邻连续区间**所属业务域，不做排序 / 重排；
- *    渲染时由 `groupNavItems()` 切段 → 每段前插入一个 `<h3>` 标题。
- *    管理员专属组（券商 / 组合与管理）在普通用户视角下若被过滤空，标题一并消失。
- *    2026-11-11：分组容器按业务域加浅底色（`navGroupContainerStyle`），仅做视觉分区，
- *    **不改变分组、顺序与入口**。
+ * 分组机制（原 UX-12）：`group` 仅标记**相邻连续区间**所属业务域；
+ * 渲染时由 `groupNavItems()` 切段 → 每段前插入一个 `<h3>` 标题，容器带浅底色
+ * （`navGroupContainerStyle`，仅做视觉分区）。组内条目全部被 admin 过滤掉时，
+ * 该组标题一并消失（当前「数据与系统」组含普通用户可见条目，恒显示标题）。
  */
+// 2026-12-13 owner 导航重组：三大分组（替代原「投资/研究/交易与持仓/券商/策略与设置/组合与管理」）——
+// ① 交易与持仓 = 记账看盘主循环（仪表盘→交易录入→交易复盘→收益→K线图）；
+// ② 策略研究 = 研究漏斗（条件选股→策略信号→候选池→纸面账户→模拟回测→策略有效性）；
+// ③ 数据与系统 = 底层工具（券商对账/组合体检/设置/管理员，后两者中对账与管理员仅 admin 可见）。
 export const NAV_ITEMS: NavItem[] = [
-  { to: '/', label: '仪表盘', group: '投资' },
-  { to: '/trade', label: '交易录入', group: '投资' },
-  { to: '/stockscan', label: '条件选股', group: '研究' },
-  { to: '/kline', label: 'K线图', group: '研究' },
-  { to: '/signals', label: '策略信号', group: '研究' },
+  { to: '/', label: '仪表盘', group: '交易与持仓' },
+  { to: '/trade', label: '交易录入', group: '交易与持仓' },
   { to: '/review', label: '交易复盘', group: '交易与持仓' },
   { to: '/portfolio/return', label: '收益', group: '交易与持仓' },
-  { to: '/candidates', label: '候选池', group: '交易与持仓' },
-  // PA-13/PA-14：纸面账户（与真实资产分区展示，不混入仪表盘）
-  { to: '/paper', label: '纸面账户', group: '交易与持仓' },
-  // 固定起点多策略模拟回测（独立于纸面账户）
-  { to: '/simulation', label: '模拟回测', group: '交易与持仓' },
-  // V3.8 T143/T144：券商对账域（PRD_v3 §3 导航「数据 → 券商对账」；仅 admin 可见，SDD_v3 §10.3）
-  { to: '/broker/reconcile', label: '券商对账', group: '券商', adminOnly: true },
-  { to: '/settings', label: '设置', group: '策略与设置' },
-  // V3.8 策略域 / 组合域（PRD_v3 §4/§5）
+  { to: '/kline', label: 'K线图', group: '交易与持仓' },
+  { to: '/stockscan', label: '条件选股', group: '策略研究' },
+  { to: '/signals', label: '策略信号', group: '策略研究' },
+  { to: '/candidates', label: '候选池', group: '策略研究' },
+  // PA-13/PA-14：纸面账户（只读账本 + 手动切阶段；与真实资产分区展示，归策略验证链）
+  { to: '/paper', label: '纸面账户', group: '策略研究' },
+  // 固定起点多策略模拟回测（独立于纸面账户，紧邻其后同为策略验证）
+  { to: '/simulation', label: '模拟回测', group: '策略研究' },
+  // V3.8 策略域：S5 信号复盘在策略研究组尾做事后评估（PRD_v3 §4）
   // 2026-11-13：策略配置**并入 /settings 页**（组合策略在页内「组合策略」Tab，深链 ?tab=combos 仍可用），
   // 故**不再单列侧栏入口** —— 两个都指向 /settings 的 NavLink 会让 React Router 的 `isActive`
   // 同时命中（isActive 只比 pathname、不比 search）⇒ 侧栏两处同时高亮。
-  { to: '/strategy/effectiveness', label: '策略有效性', group: '策略与设置' },
-  { to: '/portfolio/risk-check', label: '组合体检', group: '组合与管理' },
-  { to: '/admin', label: '管理员', group: '组合与管理', adminOnly: true },
+  { to: '/strategy/effectiveness', label: '策略有效性', group: '策略研究' },
+  // V3.8 T143/T144：券商对账（仅 admin 可见，SDD_v3 §10.3）
+  { to: '/broker/reconcile', label: '券商对账', group: '数据与系统', adminOnly: true },
+  { to: '/portfolio/risk-check', label: '组合体检', group: '数据与系统' },
+  { to: '/settings', label: '设置', group: '数据与系统' },
+  { to: '/admin', label: '管理员', group: '数据与系统', adminOnly: true },
 ];
 
 /**

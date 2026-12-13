@@ -79,7 +79,7 @@ describe('T76 ③ · `<768px` 顶栏折叠为 hamburger 菜单', () => {
       within(menu)
         .getAllByRole('heading', { level: 3 })
         .map((h) => h.textContent),
-    ).toEqual(['投资', '研究', '交易与持仓', '策略与设置', '组合与管理']);
+    ).toEqual(['交易与持仓', '策略研究', '数据与系统']);
 
     // ESC → 收起
     await user.keyboard('{Escape}');

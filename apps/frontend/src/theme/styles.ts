@@ -78,8 +78,8 @@ export const navLinkStyle: CSSProperties = {
  * 导航链接激活态（T63 · ui-spec §4「语义标签 / 导航激活态」）
  *
  * 复用既有 token，不引入新 hex：
- * - 底色 `COLORS.bgSelectedPrimary`（比 `brandBg` 深一档，避免在「投资」分组
- *   浅蓝底上和高亮几乎同色）
+ * - 底色 `COLORS.bgSelectedPrimary`（比 `brandBg` 深一档，避免在分组浅底色上
+ *   和高亮几乎同色）
  * - 文字 `COLORS.brandLink`（深蓝）
  * - 字重 600
  *
@@ -114,19 +114,18 @@ export const navGroupTitleStyle: CSSProperties = {
 /**
  * 导航分组容器底色（2026-11-11）
  *
- * 六个业务域各用一种极浅底色，**仅用于视觉分区**；分组语义仍由 `<h3>` 文本承担，
+ * 三个业务域各用一种极浅底色，**仅用于视觉分区**；分组语义仍由 `<h3>` 文本承担，
  * 因此不依赖颜色传达信息。未知分组（含空标题）返回空对象，不渲染底色。
  *
  * ⚠️ 分组标题文案与 `pages/_shared.tsx` 的 `NAV_ITEMS.group` 是同一套 UX-12 文案；
  *    这里只做「文案 → 底色」的映射，不参与分组/排序。
  */
+// 2026-12-13 三大分组（与 _shared.tsx NAV_ITEMS.group 对齐）；底色复用既有 token 不引入新 hex：
+// 交易与持仓=浅绿、策略研究=浅青（原「研究」token）、数据与系统=浅灰（原「组合与管理」token）。
 const NAV_GROUP_TINTS: Record<string, { background: string; borderColor: string }> = {
-  投资: { background: COLORS.navGroupInvestmentBg, borderColor: COLORS.navGroupInvestmentBorder },
-  研究: { background: COLORS.navGroupResearchBg, borderColor: COLORS.navGroupResearchBorder },
   交易与持仓: { background: COLORS.navGroupTradingBg, borderColor: COLORS.navGroupTradingBorder },
-  券商: { background: COLORS.navGroupBrokerBg, borderColor: COLORS.navGroupBrokerBorder },
-  策略与设置: { background: COLORS.navGroupStrategyBg, borderColor: COLORS.navGroupStrategyBorder },
-  组合与管理: { background: COLORS.navGroupPortfolioBg, borderColor: COLORS.navGroupPortfolioBorder },
+  策略研究: { background: COLORS.navGroupResearchBg, borderColor: COLORS.navGroupResearchBorder },
+  数据与系统: { background: COLORS.navGroupPortfolioBg, borderColor: COLORS.navGroupPortfolioBorder },
 };
 
 export function navGroupContainerStyle(groupTitle: string): CSSProperties {
