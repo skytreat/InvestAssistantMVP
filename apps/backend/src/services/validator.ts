@@ -305,13 +305,20 @@ async function checkC2(tradeDate: string): Promise<CheckSummary> {
 // 原「停牌标记」实现移入 SDD §5.7「扩展校验」（不占 C 编号），见 ADR-004
 // ─────────────────────────────────────────────────────────────────
 
-/** C3：复权因子更新时间（Requirements §7.1，WARN） */
+/**
+ * C3：复权因子更新时间（Requirements §7.1，ERROR）
+ *
+ * ⚠️ 级别变更（2026-12-13 所有者裁决）：原 WARN。稠密因子体制下因子滞后 ⟺ 当日整批缺行
+ *    ⟺ 全市场前复权失真（2026-12-11 实测 5436 只），非可容忍的新鲜度延迟；WARN 曾静默放行
+ *    并照常生成污染信号。滞后（及 SQL 异常）判 ERROR，触发行情链路告警（scheduler.ts）。
+ *    数据硬拦截另由 publish 门 factor-latest-date 承担，本项为告警兜底。
+ */
 const C3_SQL = `
 SELECT MAX(date) AS latest,
     CASE
         WHEN MAX(date) = CAST(? AS DATE) THEN 'PASS'
         WHEN MAX(date) IS NULL THEN 'SKIP'
-        ELSE 'WARN'
+        ELSE 'ERROR'
     END AS result
 FROM raw_adjust_factor
 `;
@@ -333,7 +340,7 @@ async function checkC3(tradeDate: string): Promise<CheckSummary> {
   } catch (err) {
     return {
       checkId: 'C3',
-      result: 'WARN',
+      result: 'ERROR',
       detail: `SQL 异常: ${String(err)}`,
       durationMs: Date.now() - start,
     };
@@ -642,6 +649,10 @@ async function checkC8(tradeDate: string): Promise<CheckSummary> {
 // ─────────────────────────────────────────────────────────────────
 // C9：复权因子抽样 100 只
 // SQL 原样来自 SDD §5.7 C9
+//
+// ⚠️ 2026-12-11 事故后加固（因子缺行计数）：当日整批缺行时 LEFT JOIN 使 src_hfq=NULL，
+//    旧口径仅在 src 非空时比对 → 全量缺行也判 PASS。现口径：date < 当日有因子历史的标的
+//    当日缺行计入 factor_mismatch；无任何历史的新标的不计（COALESCE 1/latest 1 本就正确）。
 // ─────────────────────────────────────────────────────────────────
 
 const C9_SQL = `
@@ -652,29 +663,36 @@ WITH sample AS (
     ORDER BY random()
     LIMIT ?
 ),
+hist AS (
+    SELECT DISTINCT symbol
+    FROM raw_adjust_factor
+    WHERE date < ?::date
+),
 joined AS (
     SELECT
         vh.close      AS hfq_close,
         vb.close      AS bfq_close,
         vh.hfq_factor AS view_hfq,
-        ra.hfq_factor AS src_hfq
+        ra.hfq_factor AS src_hfq,
+        (h.symbol IS NOT NULL) AS has_history
     FROM sample s
     JOIN v_stock_hfq vh ON vh.symbol = s.symbol AND vh.date = ?::date
     JOIN v_stock_bfq vb ON vb.symbol = s.symbol AND vb.date = ?::date
     LEFT JOIN raw_adjust_factor ra ON ra.symbol = s.symbol AND ra.date = ?::date
+    LEFT JOIN hist h ON h.symbol = s.symbol
 )
 SELECT
     COUNT(*) AS sampled,
     COALESCE(SUM(CASE WHEN ABS(hfq_close - bfq_close * view_hfq) >= ? THEN 1 ELSE 0 END), 0) AS math_mismatch,
-    COALESCE(SUM(CASE WHEN src_hfq IS NOT NULL AND ABS(src_hfq - view_hfq) >= ? THEN 1 ELSE 0 END), 0) AS factor_mismatch,
+    COALESCE(SUM(CASE WHEN (src_hfq IS NOT NULL AND ABS(src_hfq - view_hfq) >= ?) OR (src_hfq IS NULL AND has_history) THEN 1 ELSE 0 END), 0) AS factor_mismatch,
     CASE
         -- 抽样为空 = 该日没有任何可校验的标的 → SKIP（数据缺失 ≠ 校验通过）
         WHEN COUNT(*) = 0 THEN 'SKIP'
         WHEN COALESCE(SUM(CASE WHEN ABS(hfq_close - bfq_close * view_hfq) >= ? THEN 1 ELSE 0 END), 0)
-           + COALESCE(SUM(CASE WHEN src_hfq IS NOT NULL AND ABS(src_hfq - view_hfq) >= ? THEN 1 ELSE 0 END), 0) = 0
+           + COALESCE(SUM(CASE WHEN (src_hfq IS NOT NULL AND ABS(src_hfq - view_hfq) >= ?) OR (src_hfq IS NULL AND has_history) THEN 1 ELSE 0 END), 0) = 0
             THEN 'PASS'
         WHEN COALESCE(SUM(CASE WHEN ABS(hfq_close - bfq_close * view_hfq) >= ? THEN 1 ELSE 0 END), 0)
-           + COALESCE(SUM(CASE WHEN src_hfq IS NOT NULL AND ABS(src_hfq - view_hfq) >= ? THEN 1 ELSE 0 END), 0) <= 5
+           + COALESCE(SUM(CASE WHEN (src_hfq IS NOT NULL AND ABS(src_hfq - view_hfq) >= ?) OR (src_hfq IS NULL AND has_history) THEN 1 ELSE 0 END), 0) <= 5
             THEN 'WARN'
         ELSE 'ERROR'
     END AS result
@@ -700,6 +718,7 @@ async function checkC9(tradeDate: string): Promise<CheckSummary> {
         tradeDate,
         tradeDate,
         tradeDate,
+        tradeDate,
         tol,
         tol,
         tol,
@@ -720,7 +739,7 @@ async function checkC9(tradeDate: string): Promise<CheckSummary> {
       result: row.result,
       detail:
         `抽样 ${row.sampled} 只：mismatch=${math + factor}` +
-        `（复权数学不一致=${math}，因子源不一致=${factor}，容差<${tol}，≤5→WARN / >5→ERROR）`,
+        `（复权数学不一致=${math}，因子源不一致/缺行=${factor}，容差<${tol}，≤5→WARN / >5→ERROR）`,
       durationMs: Date.now() - start,
     };
   } catch (err) {

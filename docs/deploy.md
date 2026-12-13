@@ -275,7 +275,7 @@ Environment=TDX2DB_ATTEMPT_TIMEOUT_SEC=1800 # 单次尝试上限，超时按失�
 
 读写分离后，发布链路固定为：tdx2db 只写 `quotes.live.duckdb` →
 `quotes-publish` 同目录生成临时快照（`COPY FROM DATABASE`）→ 结构门校验
-（能打开、无 `.wal`、必需表/视图、`max(date)` 与源一致、关键表非空、最新日无重复）
+（能打开、无 `.wal`、必需表/视图、`max(date)` 与源一致、关键表非空、最新日无重复、复权因子最新日与日线最新日一致、单标的因子覆盖齐全、除权日因子跳变符合恒等式）
 → 硬链接保留 `quotes.duckdb.prev` → 原子 `rename` → 写 `.quotes-generation`。
 权限统一 `invol:invol` `0600`（ADR-009）。发布后还会再探测一遍 serve：
 仅确定性结构硬失败才自动回退 `.prev`（`QUOTES_AUTO_REVERT_ON=structural`，

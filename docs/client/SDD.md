@@ -2151,12 +2151,12 @@ SELECT
 SELECT MAX(date) AS latest_factor_date,
     CASE
         WHEN MAX(date) = '{{TRADE_DATE}}' THEN 'PASS'
-        ELSE 'WARN'   -- 因子滞后 → 自动触发行情更新补跑
+        ELSE 'ERROR'   -- 因子滞后 → ERROR，触发行情链路告警（自动补跑语义见 ADR-018）
     END AS result
-FROM <复权因子表>;
+FROM raw_adjust_factor;
 ```
 
-**失败处理**：`WARN` → 自动触发行情更新补跑。
+**失败处理**：`ERROR` → 行情链路告警（`notifyQuoteChainFailure`）。⚠️ 级别 2026-12-13 由 WARN 提升 ERROR（稠密因子下滞后 ⟺ 当日全市场复权失真，见 Requirements §7.1 C3 注）；数据硬拦截由 publish 结构门三项因子检查承担：`factor-latest-date`（因子最新日须与日线最新日一致）、`factor-coverage`（当日交易过且有历史因子的股票/ETF 逐只不得缺行）、`factor-exdiv-jump`（当日除权标的因子比须满足 `前收×(1+转增)/(前收−派现)` 恒等式）。
 
 ---
 
@@ -2308,32 +2308,41 @@ WHERE date = '{{TRADE_DATE}}';
 #### C9：复权因子抽样数学一致性
 
 ```sql
--- C9 复权因子抽样 100 只
--- 验证 raw_adjust_factor.hfq_factor 与 v_stock_qfq 的 qfq_factor 计算一致
--- v_stock_qfq.qfq_factor = hfq_factor / latest_hfq
--- 容差 < 0.0001（因子是小数，精度更高）
+-- C9 复权因子抽样 100 只（与 validator.ts 实现同步，容差 < 0.01 元）
+-- 验证：①后复权价数学一致性 ②视图因子与 raw_adjust_factor 源因子一致
+-- ⚠️ 2026-12-11 后加固：有历史因子（date < 当日）的标的当日缺行计入 factor_mismatch
+--    （旧 INNER JOIN 口径下整批缺行不可见）；无任何历史的新标的不计。
 
-WITH latest_factors AS (
-    SELECT symbol, argmax(hfq_factor, date) AS latest_hfq
-    FROM raw_adjust_factor
-    GROUP BY symbol
+WITH sample AS (
+    SELECT symbol FROM v_stock_qfq
+    WHERE date = '{{TRADE_DATE}}'::date ORDER BY random() LIMIT {{SAMPLE_SIZE}}
 ),
-sample AS (
-    SELECT UNNEST(ARRAY_AGG(symbol ORDER BY random() LIMIT 100)) AS symbol
-    FROM v_stock_qfq
-    WHERE date = '{{TRADE_DATE}}'
+hist AS (
+    SELECT DISTINCT symbol FROM raw_adjust_factor WHERE date < '{{TRADE_DATE}}'::date
+),
+joined AS (
+    SELECT vh.close AS hfq_close, vb.close AS bfq_close,
+           vh.hfq_factor AS view_hfq, ra.hfq_factor AS src_hfq,
+           (h.symbol IS NOT NULL) AS has_history
+    FROM sample s
+    JOIN v_stock_hfq vh ON vh.symbol = s.symbol AND vh.date = '{{TRADE_DATE}}'::date
+    JOIN v_stock_bfq vb ON vb.symbol = s.symbol AND vb.date = '{{TRADE_DATE}}'::date
+    LEFT JOIN raw_adjust_factor ra ON ra.symbol = s.symbol AND ra.date = '{{TRADE_DATE}}'::date
+    LEFT JOIN hist h ON h.symbol = s.symbol
 )
-SELECT COUNT(*) AS mismatch_count,
+SELECT COUNT(*) AS sampled,
+    COALESCE(SUM(CASE WHEN ABS(hfq_close - bfq_close * view_hfq) >= {{TOL}} THEN 1 ELSE 0 END), 0) AS math_mismatch,
+    COALESCE(SUM(CASE WHEN (src_hfq IS NOT NULL AND ABS(src_hfq - view_hfq) >= {{TOL}})
+                       OR (src_hfq IS NULL AND has_history) THEN 1 ELSE 0 END), 0) AS factor_mismatch,
     CASE
-        WHEN COUNT(*) = 0 THEN 'PASS'
-        WHEN COUNT(*) <= 5 THEN 'WARN'
+        WHEN COUNT(*) = 0 THEN 'SKIP'
+        WHEN COALESCE(SUM(CASE WHEN ABS(hfq_close - bfq_close * view_hfq) >= {{TOL}} THEN 1 ELSE 0 END), 0)
+           + COALESCE(SUM(CASE WHEN (src_hfq IS NOT NULL AND ABS(src_hfq - view_hfq) >= {{TOL}}) OR (src_hfq IS NULL AND has_history) THEN 1 ELSE 0 END), 0) = 0 THEN 'PASS'
+        WHEN COALESCE(SUM(CASE WHEN ABS(hfq_close - bfq_close * view_hfq) >= {{TOL}} THEN 1 ELSE 0 END), 0)
+           + COALESCE(SUM(CASE WHEN (src_hfq IS NOT NULL AND ABS(src_hfq - view_hfq) >= {{TOL}}) OR (src_hfq IS NULL AND has_history) THEN 1 ELSE 0 END), 0) <= 5 THEN 'WARN'
         ELSE 'ERROR'
     END AS result
-FROM sample s
-JOIN raw_adjust_factor rf ON s.symbol = rf.symbol AND rf.date = '{{TRADE_DATE}}'
-JOIN latest_factors lf ON s.symbol = lf.symbol
-JOIN v_stock_qfq v ON s.symbol = v.symbol AND v.date = '{{TRADE_DATE}}'
-WHERE ABS(rf.hfq_factor / lf.latest_hfq - v.qfq_factor) >= 0.0001;
+FROM joined;
 ```
 
 #### C10：除权除息事件覆盖完整性

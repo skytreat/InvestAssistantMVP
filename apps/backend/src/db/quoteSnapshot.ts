@@ -42,6 +42,7 @@ export interface VerifyCheck {
 
 export interface VerifyMetrics {
   maxDate?: string | null;
+  factorMaxDate?: string | null;
   rows?: number | null;
   sizeBytes?: number;
 }
@@ -338,6 +339,123 @@ export async function verifySnapshot(filePath: string, options: VerifyOptions = 
           duplicates === 0,
           duplicates === 0 ? '最新交易日 symbol 无重复' : `最新交易日重复 ${duplicates} 行`,
         );
+
+        // 复权因子最新日必须与日线最新日一致。2026-12-11 生产事故：tdx2db 第 1 次尝试超时被杀、
+        // 重试走「补算 basic」路径未计算因子，当日因子整批缺行（0 行），而旧结构门只查表非空，
+        // 污染快照照常发布，前复权价当日全市场失真（约 ÷latest_hfq）。因子是稠密日更表，
+        // 最新日落后即当日复权必错——此处硬失败、保留旧快照，绝不能放行。
+        if (!present.has('raw_adjust_factor')) {
+          add('factor-latest-date', false, '对象不存在 raw_adjust_factor');
+        } else {
+          const factorMaxDate = await readMaxDate(conn, 'raw_adjust_factor', dateColumn);
+          metrics.factorMaxDate = factorMaxDate;
+          add(
+            'factor-latest-date',
+            factorMaxDate === maxDate,
+            `max(raw_adjust_factor.${dateColumn}) = ${factorMaxDate ?? 'null'}（应为 ${maxDate}）`,
+          );
+        }
+
+        // 单标的覆盖：全局最新日一致仍可能有个别标的当日缺行（缺行者当日 qfq 按 1/latest 失真）。
+        // 口径：当日交易过、此前有因子历史、类为 stock/etf 的标的，当日因子行必须存在；
+        // 无历史新上市标的的 COALESCE(1) 本就正确，豁免。类表缺失则本项与除权跳变项一并判失败。
+        if (!present.has('raw_symbol_class')) {
+          add('factor-coverage', false, '对象不存在 raw_symbol_class');
+          add('factor-exdiv-jump', false, '对象不存在 raw_symbol_class');
+        } else {
+          const missingCount = await conn.runAndReadAll(
+            `SELECT count(*) FROM ${quoteIdent(dateTable)} k
+             INNER JOIN ${quoteIdent('raw_symbol_class')} sc
+               ON sc.symbol = k.symbol AND sc.class IN ('stock', 'etf')
+             WHERE k.${quoteIdent(dateColumn)} = CAST(? AS DATE)
+               AND EXISTS (SELECT 1 FROM ${quoteIdent('raw_adjust_factor')} h
+                           WHERE h.symbol = k.symbol AND h.${quoteIdent(dateColumn)} < CAST(? AS DATE))
+               AND NOT EXISTS (SELECT 1 FROM ${quoteIdent('raw_adjust_factor')} f
+                               WHERE f.symbol = k.symbol AND f.${quoteIdent(dateColumn)} = CAST(? AS DATE))`,
+            [maxDate, maxDate, maxDate],
+          );
+          const missing = toNumber(missingCount.getRows()[0]?.[0]);
+          if (missing === 0) {
+            add('factor-coverage', true, '当日交易标的因子行齐全');
+          } else {
+            const sample = await conn.runAndReadAll(
+              `SELECT k.symbol FROM ${quoteIdent(dateTable)} k
+               INNER JOIN ${quoteIdent('raw_symbol_class')} sc
+                 ON sc.symbol = k.symbol AND sc.class IN ('stock', 'etf')
+               WHERE k.${quoteIdent(dateColumn)} = CAST(? AS DATE)
+                 AND EXISTS (SELECT 1 FROM ${quoteIdent('raw_adjust_factor')} h
+                             WHERE h.symbol = k.symbol AND h.${quoteIdent(dateColumn)} < CAST(? AS DATE))
+                 AND NOT EXISTS (SELECT 1 FROM ${quoteIdent('raw_adjust_factor')} f
+                                 WHERE f.symbol = k.symbol AND f.${quoteIdent(dateColumn)} = CAST(? AS DATE))
+               ORDER BY k.symbol LIMIT 5`,
+              [maxDate, maxDate, maxDate],
+            );
+            const examples = sample
+              .getRows()
+              .map((row) => String(row[0]))
+              .join(', ');
+            add('factor-coverage', false, `当日缺行 ${missing} 只（示例: ${examples}）`);
+          }
+
+          // 除权跳变：当日有除权事件（raw_gbbq category=1）的标的，因子比必须满足复权恒等式
+          // F_new/F_old = 前收盘价×(1+每股转增)/(前收盘价−每股派现)（历史样本实测至机器精度）。
+          // 行在但值没换时 max(date) 与覆盖检查都放行、历史整体错位一个除权倍数，故单独立项。
+          if (!present.has('raw_gbbq')) {
+            add('factor-exdiv-jump', false, '对象不存在 raw_gbbq');
+          } else {
+            const exRows = await conn.runAndReadAll(
+              `WITH ex AS (
+                 SELECT symbol, c1 / 10.0 AS div_ps, c3 / 10.0 AS tr_ps
+                 FROM ${quoteIdent('raw_gbbq')}
+                 WHERE category = 1 AND ${quoteIdent(dateColumn)} = CAST(? AS DATE)
+               ),
+               prevf AS (
+                 SELECT symbol, argmax(hfq_factor, ${quoteIdent(dateColumn)}) AS pf
+                 FROM ${quoteIdent('raw_adjust_factor')}
+                 WHERE ${quoteIdent(dateColumn)} < CAST(? AS DATE) GROUP BY symbol
+               ),
+               prevc AS (
+                 SELECT symbol, argmax(close, ${quoteIdent(dateColumn)}) AS pc
+                 FROM ${quoteIdent(dateTable)}
+                 WHERE ${quoteIdent(dateColumn)} < CAST(? AS DATE) GROUP BY symbol
+               ),
+               curf AS (
+                 SELECT symbol, hfq_factor AS cf FROM ${quoteIdent('raw_adjust_factor')}
+                 WHERE ${quoteIdent(dateColumn)} = CAST(? AS DATE)
+               )
+               SELECT e.symbol, curf.cf, prevf.pf * prevc.pc * (1 + e.tr_ps) / (prevc.pc - e.div_ps) AS expected
+               FROM ex e
+               INNER JOIN ${quoteIdent('raw_symbol_class')} sc
+                 ON sc.symbol = e.symbol AND sc.class IN ('stock', 'etf')
+               INNER JOIN ${quoteIdent(dateTable)} k
+                 ON k.symbol = e.symbol AND k.${quoteIdent(dateColumn)} = CAST(? AS DATE)
+               INNER JOIN prevf ON prevf.symbol = e.symbol
+               INNER JOIN prevc ON prevc.symbol = e.symbol
+               LEFT JOIN curf ON curf.symbol = e.symbol
+               WHERE prevc.pc > e.div_ps`,
+              [maxDate, maxDate, maxDate, maxDate, maxDate],
+            );
+            const mismatches: string[] = [];
+            for (const row of exRows.getRows()) {
+              const symbol = String(row[0]);
+              const actual = row[1] === null || row[1] === undefined ? null : toNumber(row[1]);
+              const expected = toNumber(row[2]);
+              if (
+                actual === null ||
+                Math.abs(actual - expected) > Math.max(1e-6, Math.abs(expected) * 1e-6)
+              ) {
+                mismatches.push(symbol);
+              }
+            }
+            add(
+              'factor-exdiv-jump',
+              mismatches.length === 0,
+              mismatches.length === 0
+                ? '当日除权标的因子跳变与恒等式一致'
+                : `跳变不一致 ${mismatches.length} 只（示例: ${mismatches.slice(0, 5).join(', ')}）`,
+            );
+          }
+        }
       }
 
       for (const table of criticalTables) {

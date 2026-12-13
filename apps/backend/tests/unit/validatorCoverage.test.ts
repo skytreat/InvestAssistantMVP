@@ -7,7 +7,7 @@
  *
  * 本文件覆盖的是 `validator_deep.test.ts` **没有覆盖**的两类路径：
  *   ① **DuckDB 无返回行** → 各校验判 `SKIP`（`if (!row)` 分支）
- *   ② **SQL 抛异常**     → 各校验走 catch 分支（C1/C9/C10 → ERROR；C3-C8 → WARN）
+ *   ② **SQL 抛异常**     → 各校验走 catch 分支（C1/C3/C9/C10 → ERROR；C4-C8 → WARN）
  *
  * ⚠️ **mock 要点**：`runAllChecks` 先跑「当日有无行情数据」探针
  *   （`SELECT COUNT(*) AS quote_rows FROM v_stock_qfq WHERE date = ?`）——
@@ -95,15 +95,15 @@ describe('validator 覆盖 — DuckDB 无返回行 → SKIP', () => {
 });
 
 describe('validator 覆盖 — SQL 抛异常 → ERROR / WARN', () => {
-  it('C1/C9/C10 判 ERROR，C3-C7 判 WARN（C2 判 ERROR；C8 改查 SQLite 不再受 DuckDB 影响）', async () => {
+  it('C1/C9/C10 判 ERROR，C4-C7 判 WARN（C2/C3 判 ERROR；C8 改查 SQLite 不再受 DuckDB 影响）', async () => {
     ConfigStore.getInstance()
       .db.prepare("DELETE FROM system_log WHERE log_date = '2026-10-15' AND log_type = 'tdx2db_update'")
       .run();
     await mockSqlError();
     const summaries = await runAllChecks('2026-10-15');
 
-    const expectError = ['C1', 'C2', 'C9', 'C10'];
-    const expectWarn = ['C3', 'C4', 'C5', 'C6', 'C7'];
+    const expectError = ['C1', 'C2', 'C3', 'C9', 'C10'];
+    const expectWarn = ['C4', 'C5', 'C6', 'C7'];
 
     for (const id of expectError) {
       const s = summaries.find((x) => x.checkId === id);
