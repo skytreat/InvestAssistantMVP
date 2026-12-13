@@ -380,7 +380,7 @@ export function normalizePlugin(plugin: Plugin): Plugin {
 
 // ---------------------------------------------------------------------------
 // 内置插件注册表
-//   monitor = 每日收盘跑信号（rsi_oversold / macd_cross）
+//   monitor = 每日收盘跑信号（rsi_oversold / macd_cross / support_breakdown 等）
 //   filter  = 全市场条件选股（ma_bullish_alignment / volume_breakout）
 //             ⚠️ filter 类插件的 paramSchema **不允许 required: true** —— filter 面向全市场，
 //                由选股路由逐标的注入 symbol 或一次性传 symbols 批量筛选
@@ -1624,6 +1624,113 @@ export const builtinPlugins: Plugin[] = [
     },
   }),
 
+  // ---------- 标的破位（趋势类，均线 + 前 N 日低点双条件，只输出 SELL） ----------
+  /*
+   * ## 与 `volume_price_breakout` 的分工
+   *
+   * 后者要求「放量」才报破位（量比 ≥ volumeRatio）；本插件是**纯价格破位**：
+   * 不要求放量，但要求**双条件同时成立** —— 收盘同时跌破 MA(maPeriod) 与
+   * 前 lookback 日最低价。用于「缩量阴跌」这类没有放量确认的趋势转弱场景。
+   *
+   * ## 计算口径（前复权 OHLC，按日期升序）
+   *
+   * - 均线：MA(maPeriod) 取**当根**值；历史不足（NaN）不出信号；
+   * - 前低：前 lookback 根（**不含当根**）的最低 `low`，避免当根自己压低基准；
+   * - 触发：`last.close < ma` **且** `last.close < prevLow` → SELL（趋势破位）；
+   * - 两个判据均为**严格小于**：收盘恰好等于支撑价不算跌破。
+   *
+   * ## strength 口径
+   *
+   * 取「跌破两条支撑的较深幅度」`max(maBreakPct, lowBreakPct)`，
+   * 按 5% 破位幅度归一为满强度。该 5% 只用于分级 / 排序的归一化，
+   * **不是触发条件**，也不参与信号是否成立的判断。
+   *
+   * ## 不臆造信号
+   *
+   * 历史不足 / MA 为 NaN / 前低窗口不足 → 一律返回 `[]`。
+   */
+  definePlugin({
+    id: 'support_breakdown',
+    name: '标的破位',
+    version: '1.0.0',
+    author: 'invest-core',
+    period: 'daily',
+    category: 'monitor',
+    subCategory: 'trend',
+    complexity: 'simple',
+    description:
+      '收盘同时跌破 MA(maPeriod) 与前 lookback 日最低价 → 卖出信号（纯价格破位，不要求放量；与放量版 volume_price_breakout 互补）',
+    chartOverlay: {
+      position: 'main',
+      lines: [{ key: 'ma', color: '#e67e22', width: 1 }],
+    },
+    paramSchema: [
+      {
+        key: 'symbol',
+        label: '标的代码',
+        type: 'string',
+        default: 'sh600000',
+        required: true,
+        runtimeInjected: true,
+      },
+      { key: 'maPeriod', label: '均线周期', type: 'integer', default: 20, min: 5, max: 250 },
+      { key: 'lookback', label: '前低回溯天数', type: 'integer', default: 20, min: 5, max: 120 },
+      { key: 'days', label: '回溯天数', type: 'integer', default: 120, min: 30, max: 365 },
+    ],
+    async execute(ctx, params) {
+      const symbol = params.symbol as string;
+      const maPeriod = params.maPeriod as number;
+      const lookback = params.lookback as number;
+      const days = params.days as number;
+
+      const klines = await ctx.getDailyKlines(symbol, days);
+      // 均线窗口（含当根）+ 前低窗口（不含当根），取更长者再加 1
+      if (klines.length < Math.max(maPeriod, lookback) + 1) return [];
+
+      const n = klines.length;
+      const last = klines[n - 1];
+      const closes = klines.map((k) => k.close);
+
+      const ma = ctx.calculateSMA(closes, maPeriod)[n - 1];
+      if (ma === undefined || Number.isNaN(ma)) return [];
+
+      const prev = klines.slice(n - 1 - lookback, n - 1);
+      if (prev.length < lookback) return [];
+      const prevLow = Math.min(...prev.map((k) => k.low));
+
+      // 双条件：同时跌破均线与前低；任一未破都不算破位
+      if (!(last.close < ma && last.close < prevLow)) return [];
+
+      // 跌破幅度（对两条支撑各自计算，取更深者）；支撑价 ≤ 0 时不参与归一化
+      const maBreakPct = ma > 0 ? (ma - last.close) / ma : 0;
+      const lowBreakPct = prevLow > 0 ? (prevLow - last.close) / prevLow : 0;
+      const breakPct = Math.max(maBreakPct, lowBreakPct);
+      const strength = Math.min(1, breakPct / 0.05);
+
+      return [
+        {
+          symbol,
+          signalType: 'SELL' as const,
+          label: `标的破位（收盘 ${last.close.toFixed(2)} 跌破 MA${maPeriod}=${ma.toFixed(2)} 与前 ${lookback} 日低 ${prevLow.toFixed(2)}）`,
+          strength,
+          pluginId: 'support_breakdown',
+          timestamp: new Date().toISOString(),
+          metrics: {
+            close: last.close,
+            ma,
+            prevLow,
+            maBreakPct,
+            lowBreakPct,
+            maPeriod,
+            lookback,
+            days,
+          },
+          detail: `收盘 ${last.close.toFixed(2)} 同时跌破 MA${maPeriod}=${ma.toFixed(2)}（低 ${(maBreakPct * 100).toFixed(2)}%）与前 ${lookback} 日最低 ${prevLow.toFixed(2)}（低 ${(lowBreakPct * 100).toFixed(2)}%），双条件成立（趋势破位）`,
+        },
+      ];
+    },
+  }),
+
   // ---------- 持仓风险提示（V3 六分类的 risk 代表） ----------
   /*
    * ## 边界：只做**快照级**规则，不复制组合风险呈现
@@ -2042,7 +2149,7 @@ export function createPluginSandbox(source: string): Plugin {
  * 合并 builtin + 磁盘加载 → 完整插件列表
  *
  * 调用时机：executePlugin() 前调一次
- *   builtinPlugins 始终有（monitor 2 个 + filter 2 个）
+ *   builtinPlugins 始终有（内置 monitor / filter 插件，见上方注册表）
  *   磁盘加载有则追加，无则只有 builtin
  *
  * T93：两者都过 normalizePlugin —— 内置与自定义走同一条契约归一化路径，不对自定义放宽。
