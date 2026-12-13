@@ -1901,7 +1901,7 @@ export interface StrategyPlugin {
 
 | 规则 | 说明 |
 |------|------|
-| 内置插件库 | 打包在 `@invest/core` 包内；MVP 共 **12 个**（monitor 10 + filter 2，明细见本节「MVP 内置插件清单」）；monitor 类默认启用 |
+| 内置插件库 | 打包在 `@invest/core` 包内；MVP 共 **11 个**（monitor 9 + filter 2，明细见本节「MVP 内置插件清单」）；monitor 类默认启用 |
 | 用户自定义插件 | 放置在 `/opt/invol/IA_Prod/plugins/strategies/`，**仅支持 .js**（require() 加载） |
 | 加载时机 | Fastify 启动时扫描加载；【设置 → 策略插件管理】可手动热重载 |
 | 唯一键 | 以 `plugin.id` 为唯一键；内置与自定义插件 id 不可冲突 |
@@ -1933,7 +1933,6 @@ export interface StrategyPlugin {
 | `rsi_oversold` | RSI(14) 超买超卖 | monitor | momentum | period=14, oversold=30, overbought=70, days=120 | RSI < oversold → buy；RSI > overbought → sell | `calculateRSI`（`@invest/core` 指标层） | ✅ 已实现（`builtinPlugins`），信号落 `user_strategy_signal` |
 | `macd_cross` | MACD 金叉死叉 | monitor | trend | fast=12, slow=26, signal=9, days=120 | DIF 上穿 DEA → buy；下穿 → sell | `calculateMACD`（`@invest/core` 指标层） | ✅ 已实现（`builtinPlugins`），信号落 `user_strategy_signal` |
 | `ma_bullish_alignment` | 均线多头排列 | filter | trend | periodShort=5, periodMid=10, periodLong=20, days=120, limit=50 | MA(short) > MA(mid) > MA(long) 且收盘价站上长期均线 → 选股候选（BUY 方向） | `calculateSMA`（`@invest/core` 指标层） | ✅ 已实现（`builtinPlugins`），filter 类仅返回候选、不落 `user_strategy_signal` |
-| `support_breakdown` | 支撑破位 | monitor | trend | lookback=20, breakBufferPct=0.5, volumeRatio=1, maPeriod=60, requireMaConfirm=false, days=250 | **只输出 SELL**，分级口径：收盘跌破前 lookback 日最低价且深度 ≥ breakBufferPct、量比 ≥ volumeRatio（默认 1 = 不要求放量，与 `volume_price_breakout` 的放量破位互补）→「支撑破位」弱信号；同时收在 MA(maPeriod) 下方升级「趋势破位」强信号（`requireMaConfirm=true` 时 MA 确认变硬门槛）；深度不足 / 量比不足 / 数据不足不出信号。注：maPeriod 设为与 lookback 相同则两条件同源、分级失效，确认均线应明显长于结构回溯窗口 | `calculateSMA`（`@invest/core` 指标层）+ 前 lookback 日 low/volume；阈值均为经验默认值、无优化依据 | ✅ 已实现（`builtinPlugins`），信号落 `user_strategy_signal`（`sub_category='trend'`，带 `strength`，参与 F1 分级） |
 | `boll_reversion` | 布林带均值回归 | monitor | volatility | period=20, stdDev=2, pbBuy=0, pbSell=1, days=120 | %B 跌破下轨（%B < pbBuy）→ buy；冲破上轨（%B > pbSell）→ sell；**带宽为 0（%B 为 NaN）时不出信号** | `calculateBoll`（`@invest/core`，底层 `fast-technical-indicators`） | ✅ 已实现（`builtinPlugins`），信号落 `user_strategy_signal` |
 | `volume_breakout` | 放量突破 | filter | volume | lookback=20, volumeRatio=1.5, days=120, limit=50 | 收盘创前 lookback 日新高且成交量 ≥ lookback 日均量的 volumeRatio 倍 → 选股候选（BUY 方向） | 无指标依赖（直接读 K 线 high / volume） | ✅ 已实现（`builtinPlugins`），filter 类仅返回候选、不落 `user_strategy_signal` |
 | `engulfing_reversal` | 吞没反转形态 | monitor | pattern | maPeriod=20, volumePeriod=20, minVolumeRatio=1.2, days=120 | 下跌趋势（前收盘 < MA(maPeriod)）中出现放量看涨吞没 → buy；上涨趋势中出现放量看跌吞没 → sell；量比不足 / 无趋势背景不出信号 | `calculateSMA`（`@invest/core` 指标层）+ 前复权 OHLC 实体关系 | ✅ 已实现（`builtinPlugins`），信号落 `user_strategy_signal` |
