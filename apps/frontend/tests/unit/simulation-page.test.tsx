@@ -147,6 +147,11 @@ function installApiMock() {
         }),
       );
     }
+    if (url === '/symbols/names') {
+      return Promise.resolve(
+        mockResponse({ sz161725: '白酒LOF', sh515400: '芯片ETF', sh510300: '沪深300ETF' }),
+      );
+    }
     return Promise.reject(new Error(`unexpected GET ${url}`));
   });
 }
@@ -193,6 +198,14 @@ describe('模拟回测页', () => {
     expect(screen.getAllByText(/原因分布/).length).toBeGreaterThan(0);
     expect(screen.getByText(/标的贡献/)).toBeInTheDocument();
     expect(screen.getByText('12,345.6')).toBeInTheDocument();
+    // 标的展示「名称(代码)」：成交/回合/归因（sz161725）、跳过（sh515400）、基准（sh510300）
+    expect((await screen.findAllByText('白酒LOF(sz161725)')).length).toBeGreaterThan(0);
+    expect(await screen.findByText('芯片ETF(sh515400)')).toBeInTheDocument();
+    expect(await screen.findByText(/沪深300ETF\(sh510300\)/)).toBeInTheDocument();
+    // 超链接不变：名称（代码）仍指向 K 线（成交/回合/归因三处链接 href 一致）
+    for (const link of screen.getAllByRole('link', { name: /白酒LOF\(sz161725\)/ })) {
+      expect(link).toHaveAttribute('href', '/kline?symbol=sz161725');
+    }
     expect(getMock).toHaveBeenCalledWith('/simulations/wufu-rotation', { timeout: 60_000 });
   });
 
