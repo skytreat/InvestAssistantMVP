@@ -570,7 +570,8 @@ export default function Kline() {
         <Breadcrumbs
           items={[{ label: '仪表盘', to: '/' }, { label: 'K线图', to: '/kline' }, { label: symbol }]}
         />
-        {/* 图表标题区：代码 + 名称（名称来自现有标的元数据接口，取不到时只显示代码） */}
+        {/* 标的名称 + 自选按钮（代码已在左侧面包屑末项显示，这里不重复；
+            名称来自现有标的元数据接口，取不到时只显示自选按钮） */}
         <div
           data-testid="kline-symbol-title"
           style={{
@@ -582,13 +583,7 @@ export default function Kline() {
             color: COLORS.textPrimary,
           }}
         >
-          <span style={{ fontWeight: 600 }}>{symbol}</span>
-          {symbolName && (
-            <>
-              {' '}
-              <span style={{ color: COLORS.textSecondary }}>{symbolName}</span>
-            </>
-          )}
+          {symbolName && <span style={{ color: COLORS.textSecondary }}>{symbolName}</span>}
           {/* 加入 / 移除自选（跨页面共享的 useWatchStore；已自选时按钮变「已自选 ✓」可点击移除） */}
           <span style={{ marginLeft: SPACING.gapBase, display: 'inline-flex' }}>
             <WatchButton assetCode={symbol} compact />
