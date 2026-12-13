@@ -356,9 +356,12 @@ sudo journalctl -u caddy -f
 17:02（北京时间）Fastify cron -> 插件信号生成（依赖 DuckDB）
 17:03（北京时间）Fastify cron -> 除权事件同步
 17:04（北京时间）Fastify cron -> 纸面账户日更（结算 T → 决策 T+1）
-17:05（北京时间）Fastify cron -> 热备份（SQLite 恒常执行；DuckDB COPY TO 受 ENABLE_QUOTE_BACKUP 控制）
+17:05（北京时间）Fastify cron -> 热备份（SQLite 恒常执行；DuckDB COPY TO 受 ENABLE_QUOTE_BACKUP 控制，多对象逐个导出、部分失败记 WARN 不拖垮整备份）
 17:15（北京时间）Fastify cron -> 模拟回测（串行跑启用 profile；子进程执行，不阻塞 API）
 ```
+
+行情备份对象清单（`QUOTE_BACKUP_OBJECTS`，各产出 `<对象>.<日期>.parquet`，保留 7 天）：
+`v_stock_qfq`、`v_etf_qfq`、`raw_gbbq`、`raw_holidays`、`raw_symbol_class`。
 
 Fastify 在 17:00 窗口内的行为取决于模式：旧模式（未设 `QUOTES_SNAPSHOT_MODE`）下，
 检测到哨兵后会释放 DuckDB 读连接、窗口内查询返回 503，外部写完成后惰性重建；

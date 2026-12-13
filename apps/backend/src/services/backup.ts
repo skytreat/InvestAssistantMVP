@@ -13,8 +13,9 @@ import { writeSystemLog } from './logger.js';
  * 备份（T30）：SQLite 恒常 + DuckDB 可配置开关（DEC-13）
  *
  * SQLite：better-sqlite3 db.backup(path) 热备份（零停机，AGENTS.md 推荐）
- * DuckDB：COPY v_stock_qfq TO parquet（本质 SELECT 导出，不写 DuckDB 本身，符合只读硬约束）
- *   - 服务器实测全量 821MB parquet 几秒跑完
+ * DuckDB：COPY <对象> TO parquet，对象清单见 QUOTE_BACKUP_OBJECTS（T100 覆盖面补齐：除权/日历/分类表一并导出）
+ *   （本质 SELECT 导出，不写 DuckDB 本身，符合只读硬约束）
+ *   - 服务器实测 v_stock_qfq 全量 821MB parquet 几秒跑完
  *
  * 保留策略：本地 /opt/invol/IA_Prod/backup/ 行情 7 天 / 业务 30 天，清理过期文件
  * OCI Object Storage rclone copyto：MVP 简化——备份到本地足够（用户手动跑 cron mount 后再扩）
@@ -27,6 +28,20 @@ export const BACKUP_DIR = process.env.BACKUP_DIR ?? path.resolve('data', 'backup
 //   之前的实现是统一 3 天，把唯一有业务意义的分级抹平了 —— 2026-10-22 修正。
 export const QUOTE_RETENTION_DAYS = 7;
 export const BUSINESS_RETENTION_DAYS = 30;
+
+/**
+ * DuckDB 行情备份对象清单（T100 覆盖面补齐，2026-12-13）：
+ * 原实现只导出 `v_stock_qfq`，除权（raw_gbbq）/交易日历（raw_holidays）/标的分类
+ * （raw_symbol_class）与 ETF 视图（v_etf_qfq）不在备份内 —— 行情库丢失时这几张表
+ * 无法从备份恢复。逐对象导出、逐对象容错（见 backupDuckDB）。
+ */
+export const QUOTE_BACKUP_OBJECTS = [
+  'v_stock_qfq',
+  'v_etf_qfq',
+  'raw_gbbq',
+  'raw_holidays',
+  'raw_symbol_class',
+] as const;
 
 /**
  * 行情库备份开关（DEC-13 / Requirements §4.2 #12-#13）
@@ -57,7 +72,7 @@ function _date(): string {
 export function _retentionDaysFor(name: string): number {
   // 行情备份产物（parquet）：7 天；业务备份产物（SQLite VACUUM INTO）：30 天；
   // 其余文件（目录、未知扩展名）按业务的 30 天处理，宁可多留也不误删。
-  if (/^v_stock_qfq\..*\.parquet$/.test(name) || /^v_etf_qfq\..*\.parquet$/.test(name)) {
+  if (name.endsWith('.parquet') && QUOTE_BACKUP_OBJECTS.some((obj) => name.startsWith(`${obj}.`))) {
     return QUOTE_RETENTION_DAYS;
   }
   return BUSINESS_RETENTION_DAYS;
@@ -119,6 +134,10 @@ export async function backupDuckDB(): Promise<{
   size?: number;
   skipped?: boolean;
   error?: string;
+  /** 成功导出的对象名清单（T100 起多对象导出；全失败/关闭时为空） */
+  exported?: string[];
+  /** 导出失败的对象名清单（逐对象容错：部分失败不算整备份失败） */
+  failed?: string[];
 }> {
   // 关闭时：不建目录、不打开 DuckDB、不写 parquet，仅留一条 SKIP 日志。
   if (!isQuoteBackupEnabled()) {
@@ -135,7 +154,7 @@ export async function backupDuckDB(): Promise<{
     _ensureBackupDir();
     // ⚠️ 必须复用 `db/duckdb.ts` 的解析器 —— 两处各读一遍 env 会在测试档位切换时口径不一
     const duckdbPath = resolveDuckDBPath();
-    const out = path.join(BACKUP_DIR, `v_stock_qfq.${_date()}.parquet`);
+    const date = _date();
 
     const inst = await DuckDBInstance.create(duckdbPath, { access_mode: 'READ_ONLY' });
     const conn = await inst.connect();
@@ -143,15 +162,45 @@ export async function backupDuckDB(): Promise<{
     //    本函数在 direction A 的哨兵窗口内被调用时，必须先 close instance。
     //    此处 duckdb.ts 单例已 close（由 enterDuckDBWriteWindow 或手动 close），
     //    故这里创建的 instance 是独立的、短生命周期的只读 instance。
-    await conn.runAndReadAll(`COPY v_stock_qfq TO '${out}' (FORMAT PARQUET)`);
-    const size = fs.statSync(out).size;
-    writeSystemLog({
-      logType: 'backup',
-      level: 'INFO',
-      message: `DuckDB 备份成功`,
-      detail: `file=${out} size=${size}`,
-    });
-    return { success: true, size };
+    // ⚠️ T100 多对象逐个容错：某对象不存在/导出失败只记 failed，不拖垮整夜备份；
+    //    全部失败才算备份失败。对象名来自硬编码清单，无用户输入，无注入面。
+    const exported: string[] = [];
+    const failed: string[] = [];
+    const failureDetails: string[] = [];
+    let totalSize = 0;
+    for (const obj of QUOTE_BACKUP_OBJECTS) {
+      const out = path.join(BACKUP_DIR, `${obj}.${date}.parquet`);
+      try {
+        await conn.runAndReadAll(`COPY ${obj} TO '${out}' (FORMAT PARQUET)`);
+        totalSize += fs.statSync(out).size;
+        exported.push(obj);
+      } catch (err: any) {
+        failed.push(obj);
+        failureDetails.push(`${obj}: ${String(err?.message ?? err).split('\n')[0]}`);
+      }
+    }
+
+    if (exported.length === 0) {
+      const error = `全部行情备份对象导出失败: ${failureDetails.join('; ')}`;
+      writeSystemLog({ logType: 'backup', level: 'ERROR', message: `DuckDB 备份失败`, detail: error });
+      return { success: false, error, exported, failed };
+    }
+    if (failed.length > 0) {
+      writeSystemLog({
+        logType: 'backup',
+        level: 'WARN',
+        message: `DuckDB 备份部分成功`,
+        detail: `exported=${exported.join(',')} failed=${failureDetails.join('; ')} size=${totalSize}`,
+      });
+    } else {
+      writeSystemLog({
+        logType: 'backup',
+        level: 'INFO',
+        message: `DuckDB 备份成功`,
+        detail: `objects=${exported.join(',')} size=${totalSize}`,
+      });
+    }
+    return { success: true, size: totalSize, exported, failed };
   } catch (err: any) {
     writeSystemLog({ logType: 'backup', level: 'ERROR', message: `DuckDB 备份失败`, detail: String(err) });
     return { success: false, error: String(err) };
@@ -282,10 +331,13 @@ export async function runFullBackup(): Promise<{
     const date = _date();
     const sqlitePath = path.join(BACKUP_DIR, `business.db.${date}`);
     const backtestPath = path.join(BACKUP_DIR, `backtest.db.${date}`);
-    const duckdbPath = path.join(BACKUP_DIR, `v_stock_qfq.${date}.parquet`);
     if (fs.existsSync(sqlitePath)) files.push(sqlitePath);
     if (fs.existsSync(backtestPath)) files.push(backtestPath);
-    if (fs.existsSync(duckdbPath)) files.push(duckdbPath);
+    // T100：行情 parquet 已扩为多对象（QUOTE_BACKUP_OBJECTS），全部一并上传
+    for (const obj of QUOTE_BACKUP_OBJECTS) {
+      const duckdbPath = path.join(BACKUP_DIR, `${obj}.${date}.parquet`);
+      if (fs.existsSync(duckdbPath)) files.push(duckdbPath);
+    }
     const ociResult = _uploadToOCI(files);
     ociUploaded = ociResult.uploaded;
   } catch {
