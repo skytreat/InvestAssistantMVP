@@ -591,6 +591,27 @@ export default function KlineChart({
     );
   }, [showMa, ready]);
 
+  /* ---------------- 交易点显隐 ---------------- */
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !ready) return;
+    ensureIndicator(
+      chart,
+      TRADE_INDICATOR.name,
+      (c) => {
+        c.createIndicator(
+          {
+            name: TRADE_INDICATOR.name,
+            paneId: CANDLE_PANE_ID,
+            series: 'price',
+          },
+          true,
+        );
+      },
+      showTrades,
+    );
+  }, [showTrades, ready]);
+
   /* ---------------- 副图切换（F-K5） ---------------- */
   useEffect(() => {
     const chart = chartRef.current;

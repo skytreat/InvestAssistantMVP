@@ -2,9 +2,9 @@
  * K 线图界面增强（UI 层）用例
  *
  * 覆盖四个入口：
- * 1. **面包屑右侧区域**显示标的名称（名称来自现有 `/symbols/search`；代码在面包屑末项）
+ * 1. **面包屑末项代码右侧紧邻**显示放大字号的标的名称（名称来自现有 `/symbols/search`；代码在面包屑末项）
  * 2. **指标参数面板默认折叠** + 可点击展开 / 收起 + 同一次会话内记住
- * 3. **买点标记旁的中文单字**（建 / 加 / 减 / 清）与密集区避让
+ * 3. **交易徽章内中文单字**（建 / 加 / 减 / 清）与绘制契约（几何锚点/lane 在 kline-page.test）
  * 4. **图表全屏**（Fullscreen API 进入 / 退出 + `fullscreenchange` 同步）
  *
  * ⚠️ jsdom 没有 layout engine ⇒ 本文件只钉**结构与调用契约**；
@@ -17,20 +17,21 @@ import { renderWithRouter, mockResponse } from '../helpers';
 import { installFakeCanvas, restoreFakeCanvas } from '../helpers/fakeCanvas';
 import KlineParamPanel from '../../src/components/KlineParamPanel';
 import KlineChart from '../../src/components/KlineChart';
-import { TYPO } from '../../src/theme/tokens';
+import { COLORS, TYPO } from '../../src/theme/tokens';
 import { DEFAULT_INDICATOR_PARAMS } from '../../src/indicators/chartParams';
 import { buildChartBars, type RawBar } from '../../src/indicators/chartBars';
 import {
+  PATTERN_LABEL_COLOR,
   TRADE_AGGREGATED_RADIUS,
   TRADE_BUY_COLOR,
   TRADE_MARKER_LABELS,
   TRADE_MARKER_RADIUS,
-  TRADE_SELL_COLOR,
-  computeTradeMarkerLabels,
-  drawTradeMarkerLabel,
+  createPatternIndicator,
+  drawTradeMarker,
   tradeMarkerLabelText,
   type TradeMarkerGeometry,
 } from '../../src/indicators/chartIndicators';
+import type { ChartPattern } from '../../src/indicators/klinePatterns';
 
 /* ------------------------------------------------------------------ *
  * api mock（只给「图表标题区」用例用）
@@ -85,6 +86,7 @@ function makeMarker(overrides: Partial<TradeMarkerGeometry> = {}): TradeMarkerGe
     date: '2026-01-06',
     x: 50,
     y: 100,
+    side: 'below',
     color: TRADE_BUY_COLOR,
     shape: 'solid',
     radius: TRADE_MARKER_RADIUS,
@@ -108,29 +110,27 @@ function makeMarker(overrides: Partial<TradeMarkerGeometry> = {}): TradeMarkerGe
  * ① 标记文字：单字用词 + 颜色 + 聚合 + 避让
  * ------------------------------------------------------------------ */
 
-describe('K 线标记文字（建 / 加 / 减 / 清）', () => {
-  it('四种类型只输出**单字**，不带「仓」字，且买卖两侧颜色与标记一致', () => {
+describe('K 线交易徽章文字（建 / 加 / 减 / 清）', () => {
+  it('四种类型只输出**单字**，不带「仓」字（徽章内嵌文字来源）', () => {
     expect(TRADE_MARKER_LABELS).toEqual({ open: '建', add: '加', reduce: '减', close: '清' });
     expect(Object.values(TRADE_MARKER_LABELS).every((label) => !label.includes('仓'))).toBe(true);
 
-    const cases: Array<[TradeMarkerGeometry['trades'][number]['marker_type'], string, string]> = [
-      ['open', '建', TRADE_BUY_COLOR],
-      ['add', '加', TRADE_BUY_COLOR],
-      ['reduce', '减', TRADE_SELL_COLOR],
-      ['close', '清', TRADE_SELL_COLOR],
+    const cases: Array<[TradeMarkerGeometry['trades'][number]['marker_type'], string]> = [
+      ['open', '建'],
+      ['add', '加'],
+      ['reduce', '减'],
+      ['close', '清'],
     ];
-    for (const [type, text, color] of cases) {
+    for (const [type, text] of cases) {
       const marker = makeMarker({
-        color,
         shape: type === 'open' || type === 'close' ? 'solid' : 'hollow',
         trades: [{ ...makeMarker().trades[0], marker_type: type }],
       });
       expect(tradeMarkerLabelText(marker)).toBe(text);
-      expect(computeTradeMarkerLabels([marker])[0]).toMatchObject({ text, color });
     }
   });
 
-  it('同日多笔（聚合圆环）→ 文字是**笔数**', () => {
+  it('同日多笔（聚合徽章）→ 文字是**笔数**', () => {
     const base = makeMarker().trades[0];
     const marker = makeMarker({
       shape: 'aggregated',
@@ -142,59 +142,127 @@ describe('K 线标记文字（建 / 加 / 减 / 清）', () => {
       ],
     });
     expect(tradeMarkerLabelText(marker)).toBe('3');
-    expect(computeTradeMarkerLabels([marker])[0].text).toBe('3');
   });
 
-  it('靠近右边界（价格轴）→ 文字自动改到标记**左侧**，不压价格轴', () => {
-    const marker = makeMarker({ x: 100, y: 100 });
-    // 右侧放不下（100 + 4 + 3 + 11 = 118 > 110）
-    const flipped = computeTradeMarkerLabels([marker], { rightBoundary: 110 })[0];
-    expect(flipped.align).toBe('right');
-    expect(flipped.x).toBe(100 - TRADE_MARKER_RADIUS - 3);
-
-    // 空间充足 → 仍在右侧
-    const normal = computeTradeMarkerLabels([marker], { rightBoundary: 200 })[0];
-    expect(normal.align).toBe('left');
-    expect(normal.x).toBeGreaterThan(marker.x);
-  });
-
-  it('密集区（相邻 4px）→ 文字**上下错行**避让，纵向不再相互重叠', () => {
-    const markers = [
-      makeMarker({ index: 1, x: 50, y: 100 }),
-      makeMarker({ index: 2, x: 54, y: 100 }),
-      makeMarker({ index: 3, x: 58, y: 100 }),
-    ];
-    const labels = computeTradeMarkerLabels(markers, { rightBoundary: 300 });
-
-    expect(labels).toHaveLength(3);
-    // 三条文字的垂直中心必须互不相同（错行）
-    const ys = labels.map((label) => label.y);
-    expect(new Set(ys).size).toBe(3);
-  });
-
-  it('`drawTradeMarkerLabel` 在 canvas 上画出文字（颜色 = 标记颜色，且有底色块）', () => {
+  /** 造 canvas mock（记录 fillText；fillStyle 在 fillText 时的取值即徽章内字色） */
+  function makeCtx() {
     const fillText = vi.fn();
-    const fillRect = vi.fn();
+    const stroke = vi.fn();
+    const arc = vi.fn();
+    const setLineDash = vi.fn();
     const ctx = {
       save: () => undefined,
       restore: () => undefined,
+      beginPath: () => undefined,
+      arc,
+      fill: () => undefined,
+      stroke,
+      setLineDash,
       fillText,
-      fillRect,
       fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 0,
+      font: '',
+      textAlign: '',
+      textBaseline: '',
+    } as unknown as CanvasRenderingContext2D;
+    return { ctx, fillText, stroke, arc, setLineDash };
+  }
+
+  it('`drawTradeMarker` 实心徽章（建仓）：方向色填充 + 深底单字居中', () => {
+    const { ctx, fillText, stroke, setLineDash } = makeCtx();
+    const marker = makeMarker(); // 默认 open/solid，color=TRADE_BUY_COLOR
+
+    drawTradeMarker(ctx, marker);
+
+    expect(fillText).toHaveBeenCalledTimes(1);
+    expect(fillText.mock.calls[0]).toEqual(['建', marker.x, marker.y]);
+    // 🔴 必须显式重置虚线状态：网格线的 [4,4] 会泄漏进徽章描边（MA 切换改变绘制顺序后实测复现）
+    expect(setLineDash).toHaveBeenCalledWith([]);
+    // 实心建：描边白、字深底色
+    expect(stroke).toHaveBeenCalledTimes(1);
+    expect(ctx.fillStyle).toBe(COLORS.chartBg);
+    expect(ctx.textAlign).toBe('center');
+    expect(ctx.textBaseline).toBe('middle');
+  });
+
+  it('`drawTradeMarker` 深底徽章（加仓）：方向色描边 + 同色单字', () => {
+    const { ctx, fillText } = makeCtx();
+    const marker = makeMarker({
+      shape: 'hollow',
+      trades: [{ ...makeMarker().trades[0], marker_type: 'add' }],
+    });
+
+    drawTradeMarker(ctx, marker);
+
+    expect(fillText.mock.calls[0][0]).toBe('加');
+    expect(ctx.fillStyle).toBe(TRADE_BUY_COLOR);
+    expect(ctx.strokeStyle).toBe(TRADE_BUY_COLOR);
+  });
+
+  it('`APP_PATTERN` 形态标签：不透明描边徽章 + 亮色字，中心在颈线偏移处（压蜡烛也可读）', () => {
+    const pattern: ChartPattern = {
+      kind: 'double_bottom',
+      firstIndex: 0,
+      middleIndex: 5,
+      secondIndex: 10,
+      confirmIndex: 12,
+      firstPrice: 8.9,
+      middlePrice: 9.47,
+      secondPrice: 8.9,
+      necklinePrice: 9.47,
+    };
+    const bars = Array.from({ length: 13 }, (_, i) => ({
+      patterns: i === 12 ? [pattern] : [],
+    }));
+
+    const fillText = vi.fn();
+    const roundRect = vi.fn();
+    const ctx = {
+      save: () => undefined,
+      restore: () => undefined,
+      beginPath: () => undefined,
+      arc: () => undefined,
+      rect: () => undefined,
+      roundRect,
+      fill: () => undefined,
+      stroke: () => undefined,
+      setLineDash: () => undefined,
+      moveTo: () => undefined,
+      lineTo: () => undefined,
+      fillText,
+      measureText: () => ({ width: 26 }),
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 0,
       font: '',
       textAlign: '',
       textBaseline: '',
       globalAlpha: 1,
+      canvas: { width: 1600 },
     } as unknown as CanvasRenderingContext2D;
 
-    const label = computeTradeMarkerLabels([makeMarker()])[0];
-    drawTradeMarkerLabel(ctx, label);
+    const template = createPatternIndicator(() => bars as never);
+    const draw = template.draw as unknown as (args: {
+      ctx: CanvasRenderingContext2D;
+      chart: { getDataList: () => unknown[] };
+      xAxis: { convertToPixel: (i: number) => number };
+      yAxis: { convertToPixel: (v: number) => number };
+    }) => boolean;
+    draw({
+      ctx,
+      chart: { getDataList: () => bars },
+      xAxis: { convertToPixel: (i) => i * 10 },
+      yAxis: { convertToPixel: (v) => 200 - v * 10 },
+    });
 
-    expect(fillRect).toHaveBeenCalledTimes(1);
+    // 颈线 y = 200 - 9.47*10 = 105.3；双底标签中心 = 颈线 + 15（PATTERN_LABEL_OFFSET）
+    // 标签 x 中心 = (x1 + xc) / 2 = (0 + 120) / 2 = 60；双字宽 26 → 徽章宽 40、高 20
+    expect(roundRect).toHaveBeenCalledWith(60 - 20, 105.3 + 15 - 10, 40, 20, 4);
     expect(fillText).toHaveBeenCalledTimes(1);
-    expect(fillText.mock.calls[0][0]).toBe('建');
-    expect(ctx.fillStyle).toBe(TRADE_BUY_COLOR);
-    expect(ctx.textBaseline).toBe('middle');
+    expect(fillText.mock.calls[0][0]).toBe('双底');
+    expect(ctx.fillStyle).toBe(PATTERN_LABEL_COLOR);
+    expect(ctx.globalAlpha).toBe(1);
   });
 });
 
@@ -263,10 +331,10 @@ describe('指标参数面板折叠', () => {
 });
 
 /* ------------------------------------------------------------------ *
- * ③ 面包屑右侧：标的名称（代码在面包屑末项，不重复显示）
+ * ③ 面包屑末项右侧：标的名称放大字号紧邻代码（代码在面包屑末项，不重复显示）
  * ------------------------------------------------------------------ */
 
-describe('面包屑右侧标的名称', () => {
+describe('面包屑旁标的名称（放大字号）', () => {
   afterEach(() => {
     vi.doUnmock('../../src/components/KlineChart');
     vi.resetModules();
@@ -301,9 +369,12 @@ describe('面包屑右侧标的名称', () => {
     renderWithRouter(<Kline />, { initialEntries: ['/kline?symbol=sh600000'] });
 
     await waitFor(() => expect(screen.getByTestId('kline-symbol-title')).toHaveTextContent('浦发银行'));
-    // 代码只出现在面包屑末项，右侧区域不再重复显示代码
+    // 代码只出现在面包屑末项，名称区不再重复显示代码；名称字号放大到 h2（18px）
     expect(screen.getByTestId('breadcrumbs')).toHaveTextContent('sh600000');
     expect(screen.getByTestId('kline-symbol-title')).not.toHaveTextContent('sh600000');
+    expect(screen.getByText('浦发银行')).toHaveStyle({ fontSize: '18px' });
+    // 加载按钮后的「N 根K线 · 日期范围」文本已删（时间范围下拉已有该信息）
+    expect(screen.queryByText(/根K线/)).not.toBeInTheDocument();
     // 复用的是现有接口（不是新造数据源）
     expect(getMock.mock.calls.some(([url]) => String(url).includes('/symbols/search'))).toBe(true);
   });
