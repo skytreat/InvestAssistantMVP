@@ -155,7 +155,18 @@ describe('support_breakdown — 分级触发', () => {
     expect(res2.signals).toHaveLength(1);
   });
 
-  it('maPeriod=0 关闭确认 → 仅结构破位仍出弱信号且 maValue 为 null', async () => {
+  it('maPeriod=0 与 requireMaConfirm=true 矛盾参数 → 参数层拒绝（不静默永不出信号）', async () => {
+    const res = await executePlugin(
+      findPlugin('support_breakdown'),
+      { maPeriod: 0, requireMaConfirm: true },
+      makeContext(trendBreakSeries()),
+    );
+    expect(res.status).toBe('ERROR');
+    expect(res.error).toContain('互相矛盾');
+    expect(res.signals).toEqual([]);
+  });
+
+  it('maPeriod=0 关闭确认 → 仅结构破位仍出弱信号且不含 maValue 键', async () => {
     const res = await executePlugin(
       findPlugin('support_breakdown'),
       { maPeriod: 0, requireMaConfirm: false },
