@@ -746,6 +746,17 @@ export const builtinPlugins: Plugin[] = [
       { key: 'requireMaConfirm', label: '要求跌破均线才出信号', type: 'boolean', default: false },
       { key: 'days', label: '回溯天数', type: 'integer', default: 250, min: 30, max: 365 },
     ],
+    validateCrossFields(params) {
+      // maPeriod=0（关闭确认）与 requireMaConfirm=true（强制确认）互相矛盾：
+      // 前者下 maBroken 恒 false，组合起来会静默永不出信号，必须在参数层拒绝
+      if (params.requireMaConfirm === true && params.maPeriod === 0) {
+        throw new PluginParamError(
+          'support_breakdown',
+          'maPeriod',
+          'requireMaConfirm=true 时 maPeriod 不能为 0（关闭确认与强制确认互相矛盾）',
+        );
+      }
+    },
     async execute(ctx, params) {
       const symbol = params.symbol as string;
       const lookback = params.lookback as number;
