@@ -6,7 +6,6 @@
  * - 触发是异步的：立即返回 202，前端轮询 profile.status / latestRunId；
  * - BacktestStore 每请求开/关（SQLite），不在 Fastify 启动时常驻。
  */
-import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { ok, fail } from '../lib/envelope.js';
 import {
@@ -47,42 +46,9 @@ async function latestQuoteDateOrNull(log: FastifyInstance['log']): Promise<strin
   }
 }
 
-/**
- * 弱 ETag（版本号）：由影响响应内容的状态字段哈希得到。
- * 结果每日仅在日更/手动触发时变化（profile.updatedAt/status/latestRunId 随之更新），
- * 未变化时回 304 空响应，浏览器凭 `Cache-Control: private, no-cache` 存储并自动再验证，
- * 详情数百 KB 响应体不再每次全量下载。用弱 ETag 以兼容上游 gzip 内容编码。
- */
-function weakETag(parts: readonly unknown[]): string {
-  const hash = createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32);
-  return `W/"${hash}"`;
-}
-
-function profileVersion(p: SimulationProfileRecord): unknown[] {
-  return [p.id, p.status, p.updatedAt, p.latestRunId, p.lastEndDate, p.lastError];
-}
-
-/** 命中 If-None-Match 时回 304（无 body）；命中返回 true 表示已接管响应。 */
-function replyNotModified(
-  request: { headers: Record<string, string | string[] | undefined> },
-  reply: FastifyReply,
-  etag: string,
-): boolean {
-  reply.header('ETag', etag);
-  reply.header('Cache-Control', 'private, no-cache');
-  const inm = request.headers['if-none-match'];
-  if (
-    typeof inm === 'string' &&
-    inm
-      .split(',')
-      .map((s) => s.trim())
-      .includes(etag)
-  ) {
-    reply.code(304).send();
-    return true;
-  }
-  return false;
-}
+// 注：本路由不发 ETag 条件请求。实测浏览器会对带 ETag 的 XHR 自动再验证，
+// 服务端回 304 后 axios 默认只认 2xx，会把 304 当错误拒绝 ❌（生产事故）。
+// 跨页重复下载由前端按版本签名内存缓存解决（见 Simulation.tsx），HTTP 层不做条件缓存。
 
 function summaryFor(store: BacktestStore, profile: SimulationProfileRecord): BacktestRunSummary | null {
   return profile.latestRunId ? store.getBacktestRunSummary(profile.latestRunId) : null;
@@ -117,8 +83,6 @@ export async function registerSimulationRoutes(app: FastifyInstance) {
       const store = openStore();
       try {
         const profiles = store.listSimulationProfiles();
-        const etag = weakETag([latestQuoteDate, profiles.map(profileVersion)]);
-        if (replyNotModified(request, reply, etag)) return;
         const items: SimulationListItem[] = profiles.map((profile) => {
           const summary = summaryFor(store, profile);
           return {
@@ -146,8 +110,6 @@ export async function registerSimulationRoutes(app: FastifyInstance) {
         if (!profile) {
           throw new SimulationError('SIMULATION_NOT_FOUND', 404, `模拟回测策略不存在：${id}`);
         }
-        const etag = weakETag([latestQuoteDate, profileVersion(profile)]);
-        if (replyNotModified(request, reply, etag)) return;
         let bundle: BacktestRunBundle | null = null;
         if (profile.latestRunId) bundle = store.getBacktestRunBundle(profile.latestRunId);
         reply.send(
