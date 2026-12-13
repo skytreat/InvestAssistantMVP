@@ -750,6 +750,10 @@ export default function Simulation() {
   const [items, setItems] = useState<SimulationListItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<SimulationDetail | null>(null);
+  // 详情页签：总览（指标/费率/净值/周期）与各调仓明细分开，避免一页拉太长；切换策略回到总览
+  const [detailTab, setDetailTab] = useState<
+    'overview' | 'trades' | 'roundTrips' | 'skipped' | 'attribution'
+  >('overview');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [triggering, setTriggering] = useState(false);
@@ -839,6 +843,7 @@ export default function Simulation() {
       return;
     }
     setDetail(null);
+    setDetailTab('overview');
     void loadDetail(selectedId);
   }, [selectedId, loadDetail]);
 
@@ -934,6 +939,16 @@ export default function Simulation() {
     ];
   }, [detail]);
 
+  // 详情页签定义（计数来自当前详情快照；切换策略时回到总览）
+  const detailTabs: Array<{ key: typeof detailTab; label: string }> = [
+    { key: 'overview', label: '总览' },
+    { key: 'trades', label: `成交记录（${detail?.trades.length ?? 0}）` },
+    { key: 'roundTrips', label: `完整回合（${detail?.roundTrips.length ?? 0}）` },
+    { key: 'skipped', label: `跳过调仓（${detail?.skipped.length ?? 0}）` },
+    { key: 'attribution', label: '标的贡献' },
+  ];
+  const hasSymbolAttribution = detail?.attribution.some((r) => r.bucketType === 'symbol') ?? false;
+
   return (
     <div style={pageContainerStyle}>
       <h1 style={titleStyle}>模拟回测</h1>
@@ -957,78 +972,9 @@ export default function Simulation() {
 
       {items.length > 0 && (
         <div style={cardStyle}>
-          <div style={cardTitleStyle}>策略概览</div>
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-              gap: SPACING.gapRelaxed,
-            }}
-          >
-            {items.map((item) => {
-              const selected = item.profile.id === selectedId;
-              const cumulative = num(item.metrics, 'cumulativeReturn');
-              const cagr = num(item.metrics, 'cagr');
-              const mdd = num(item.metrics, 'maxDrawdownRatio');
-              const sharpe = num(item.metrics, 'sharpeRatio');
-              return (
-                <button
-                  key={item.profile.id}
-                  type="button"
-                  onClick={() => setSelectedId(item.profile.id)}
-                  style={{
-                    textAlign: 'left',
-                    cursor: 'pointer',
-                    fontFamily: 'inherit',
-                    color: COLORS.textPrimary,
-                    background: selected ? COLORS.brandBg : COLORS.cardBg,
-                    border: `1px solid ${selected ? COLORS.borderSelectedPrimary : COLORS.borderLight}`,
-                    borderRadius: RADIUS.md,
-                    padding: SPACING.cardPadding,
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: SPACING.gapBase,
-                    }}
-                  >
-                    <span style={{ fontWeight: 600 }}>{item.profile.label}</span>
-                    <span style={statusStyle(item.profile.status)}>{STATUS_LABEL[item.profile.status]}</span>
-                  </div>
-                  <div style={{ fontSize: TYPO.captionSize, color: COLORS.textSecondary, marginTop: 4 }}>
-                    {item.profile.strategyId}@{item.profile.strategyVersion} · 起点 {item.profile.startDate}
-                  </div>
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                      gap: '4px 10px',
-                      marginTop: SPACING.gapBase,
-                      fontSize: TYPO.captionSize,
-                      color: COLORS.textSecondary,
-                    }}
-                  >
-                    <span>累计 {pct(cumulative)}</span>
-                    <span>年化 {pct(cagr)}</span>
-                    <span>回撤 {mdd === null ? '—' : `-${pct(mdd)}`}</span>
-                    <span>夏普 {ratio(sharpe)}</span>
-                  </div>
-                  <div style={{ fontSize: TYPO.captionSize, color: COLORS.textMuted, marginTop: 6 }}>
-                    {item.profile.status === 'failed'
-                      ? (item.profile.lastError ?? '运行失败')
-                      : item.run
-                        ? `截至 ${item.run.endDate}${item.run.finishedAt ? ` · ${item.run.finishedAt.slice(0, 10)}` : ''}`
-                        : '尚无回测结果'}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          <div style={{ marginTop: SPACING.gapLoose }}>
+          {/* 策略概览卡片已删（与策略池表信息重叠，owner 2026-12-13）：选择与关键指标统一看策略池表，
+              表内补「累计收益」列与版本/起点副标题，信息不丢失 */}
+          <div>
             <div style={cardTitleStyle}>策略池</div>
             <div style={{ overflowX: 'auto', minWidth: 0 }}>
               <table style={{ ...tableStyle, fontSize: TYPO.smallSize }}>
@@ -1037,6 +983,7 @@ export default function Simulation() {
                     <th style={thStyle}>策略</th>
                     <th style={thStyle}>状态</th>
                     <th style={thStyle}>区间</th>
+                    <th style={thStyle}>累计收益</th>
                     <th style={thStyle}>年化</th>
                     <th style={thStyle}>最大回撤</th>
                     <th style={thStyle}>夏普</th>
@@ -1056,6 +1003,27 @@ export default function Simulation() {
                     >
                       <td style={tdStyle}>
                         <strong>{item.profile.label}</strong>
+                        <div
+                          style={{ fontSize: TYPO.captionSize, color: COLORS.textSecondary, marginTop: 2 }}
+                        >
+                          {item.profile.strategyId}@{item.profile.strategyVersion} · 起点{' '}
+                          {item.profile.startDate}
+                        </div>
+                        {item.profile.status === 'failed' && (
+                          <div
+                            style={{
+                              fontSize: TYPO.captionSize,
+                              color: COLORS.danger,
+                              marginTop: 2,
+                              maxWidth: 260,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {item.profile.lastError ?? '运行失败'}
+                          </div>
+                        )}
                       </td>
                       <td style={tdStyle}>
                         <span style={statusStyle(item.profile.status)}>
@@ -1065,6 +1033,7 @@ export default function Simulation() {
                       <td style={tdStyle}>
                         {item.run ? `${item.run.startDate} ~ ${item.run.endDate}` : '—'}
                       </td>
+                      <td style={tdStyle}>{pct(num(item.metrics, 'cumulativeReturn'))}</td>
                       <td style={tdStyle}>{pct(num(item.metrics, 'cagr'))}</td>
                       <td style={{ ...tdStyle, color: COLORS.danger }}>
                         {num(item.metrics, 'maxDrawdownRatio') === null
@@ -1160,51 +1129,122 @@ export default function Simulation() {
             <p style={{ color: COLORS.textSecondary, fontSize: TYPO.smallSize }}>尚无回测结果。</p>
           ) : (
             <>
+              {/* 详情页签：总览与各调仓明细分开，避免一页拉太长 */}
               <div
+                role="tablist"
+                aria-label="模拟回测详情"
                 style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(112px, 1fr))',
+                  display: 'flex',
                   gap: SPACING.gapBase,
+                  flexWrap: 'wrap',
                   marginTop: SPACING.gapRelaxed,
                 }}
               >
-                {metricCards.map((metric) => (
-                  <MetricCard
-                    key={metric.label}
-                    label={metric.label}
-                    value={metric.value}
-                    tone={metric.tone}
-                  />
+                {detailTabs.map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={detailTab === tab.key}
+                    data-testid={`simulation-tab-${tab.key}`}
+                    onClick={() => setDetailTab(tab.key)}
+                    style={{
+                      padding: '6px 16px',
+                      fontSize: TYPO.smallSize,
+                      border: `1px solid ${detailTab === tab.key ? COLORS.brand : COLORS.borderMedium}`,
+                      borderRadius: RADIUS.sm,
+                      background: detailTab === tab.key ? COLORS.brand : COLORS.cardBg,
+                      color: detailTab === tab.key ? COLORS.cardBg : COLORS.textSecondary,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {tab.label}
+                  </button>
                 ))}
               </div>
 
-              <FeeAndFriction profile={detail.profile} run={detail.run} trades={detail.trades} />
+              {detailTab === 'overview' && (
+                <>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(112px, 1fr))',
+                      gap: SPACING.gapBase,
+                      marginTop: SPACING.gapRelaxed,
+                    }}
+                  >
+                    {metricCards.map((metric) => (
+                      <MetricCard
+                        key={metric.label}
+                        label={metric.label}
+                        value={metric.value}
+                        tone={metric.tone}
+                      />
+                    ))}
+                  </div>
 
-              <div style={{ marginTop: SPACING.gapLoose }}>
-                <div style={cardTitleStyle}>净值与回撤</div>
-                <PerformanceChart key={detail.run.runId} points={detail.equity} />
-              </div>
+                  <FeeAndFriction profile={detail.profile} run={detail.run} trades={detail.trades} />
 
-              <div style={{ marginTop: SPACING.gapLoose }}>
-                <div style={cardTitleStyle}>周期收益（月度 / 年度）</div>
-                <PeriodReturns metrics={detail.metrics} />
-              </div>
+                  <div style={{ marginTop: SPACING.gapLoose }}>
+                    <div style={cardTitleStyle}>净值与回撤</div>
+                    <PerformanceChart key={detail.run.runId} points={detail.equity} />
+                  </div>
 
-              <div style={{ marginTop: SPACING.gapLoose }}>
-                <div style={cardTitleStyle}>
-                  调仓细节{detail.skipped.length > 0 ? `（跳过 ${detail.skipped.length} 条）` : ''}
+                  <div style={{ marginTop: SPACING.gapLoose }}>
+                    <div style={cardTitleStyle}>周期收益（月度 / 年度）</div>
+                    <PeriodReturns metrics={detail.metrics} />
+                  </div>
+                </>
+              )}
+
+              {detailTab === 'trades' && (
+                <div role="tabpanel" style={{ marginTop: SPACING.gapLoose }}>
+                  <div style={subsectionTitleStyle}>
+                    成交记录{detail.trades.length > 50 ? `：最近 50 条（共 ${detail.trades.length} 条）` : ''}
+                  </div>
+                  <ReasonLine label="成交原因分布" rows={countBy(detail.trades, (t) => t.reason || '—')} />
+                  <TradeTable rows={detail.trades} />
                 </div>
-                <div style={subsectionTitleStyle}>
-                  成交记录{detail.trades.length > 50 ? `：最近 50 条（共 ${detail.trades.length} 条）` : ''}
-                </div>
-                <ReasonLine label="成交原因分布" rows={countBy(detail.trades, (t) => t.reason || '—')} />
-                <TradeTable rows={detail.trades} />
-                <div style={{ marginTop: SPACING.gapLoose }}>
+              )}
+              {detailTab === 'roundTrips' && (
+                <div role="tabpanel" style={{ marginTop: SPACING.gapLoose }}>
                   <RoundTripTable rows={detail.roundTrips} />
                 </div>
-                <SkippedView rows={detail.skipped} />
-                <AttributionView rows={detail.attribution} />
-              </div>
+              )}
+              {detailTab === 'skipped' && (
+                <div role="tabpanel">
+                  {detail.skipped.length > 0 ? (
+                    <SkippedView rows={detail.skipped} />
+                  ) : (
+                    <p
+                      style={{
+                        color: COLORS.textMuted,
+                        fontSize: TYPO.captionSize,
+                        marginTop: SPACING.gapLoose,
+                      }}
+                    >
+                      暂无跳过调仓记录
+                    </p>
+                  )}
+                </div>
+              )}
+              {detailTab === 'attribution' && (
+                <div role="tabpanel">
+                  {hasSymbolAttribution ? (
+                    <AttributionView rows={detail.attribution} />
+                  ) : (
+                    <p
+                      style={{
+                        color: COLORS.textMuted,
+                        fontSize: TYPO.captionSize,
+                        marginTop: SPACING.gapLoose,
+                      }}
+                    >
+                      暂无标的贡献数据
+                    </p>
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>

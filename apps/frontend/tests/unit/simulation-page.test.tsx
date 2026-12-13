@@ -163,12 +163,13 @@ beforeEach(() => {
 });
 
 describe('模拟回测页', () => {
-  it('渲染策略卡片与详情指标，并显示净值图', async () => {
+  it('渲染策略池与详情指标（页签），并显示净值图', async () => {
     renderWithRouter(<Simulation />);
 
     expect((await screen.findAllByText('五福轮动')).length).toBeGreaterThan(0);
     expect(await screen.findByTestId('simulation-detail')).toBeInTheDocument();
-    expect(screen.getByText('累计收益')).toBeInTheDocument();
+    // 「累计收益」在策略池表头与详情指标卡各一处
+    expect(screen.getAllByText('累计收益').length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('219.54%').length).toBeGreaterThan(0);
     expect(screen.getAllByText('47.43%').length).toBeGreaterThan(0);
     expect(screen.getByLabelText(/模拟回测净值与回撤/)).toBeInTheDocument();
@@ -185,27 +186,39 @@ describe('模拟回测页', () => {
     expect(screen.getByText(/万1（0\.0100%）/)).toBeInTheDocument();
     expect(screen.getByText('¥5/笔')).toBeInTheDocument();
     expect(screen.getByText('累计佣金')).toBeInTheDocument();
-    // 佣金/滑点金额在卡片与成交表各出现一次
+    // 佣金/滑点金额在费率卡片出现（成交表在页签内、默认不渲染）
     expect(screen.getAllByText('9.99').length).toBeGreaterThan(0);
     expect(screen.getByText('累计滑点成本')).toBeInTheDocument();
     expect(screen.getAllByText('10.01').length).toBeGreaterThan(0);
-    // 调仓细节：成交佣金/滑点分列、完整回合、跳过、标的贡献
+    // 策略概览卡片已删除（信息与策略池重叠）：页面只剩策略池表
+    expect(screen.queryByText('策略概览')).not.toBeInTheDocument();
+    expect(screen.getByText('策略池')).toBeInTheDocument();
+    // 调仓明细在页签内（总览默认不渲染）：逐页签点击核对
+    await userEvent.click(screen.getByTestId('simulation-tab-trades'));
     expect(screen.getByText(/成交原因分布/)).toBeInTheDocument();
     expect(screen.getByText(/candidate-top ×1/)).toBeInTheDocument();
+    expect(await screen.findByText('白酒LOF(sz161725)')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /白酒LOF\(sz161725\)/ })).toHaveAttribute(
+      'href',
+      '/kline?symbol=sz161725',
+    );
+
+    await userEvent.click(screen.getByTestId('simulation-tab-roundTrips'));
     expect(screen.getByText(/完整回合（开仓→平仓）/)).toBeInTheDocument();
     expect(screen.getAllByText('out-of-candidate').length).toBeGreaterThan(0);
+    expect(await screen.findByText('白酒LOF(sz161725)')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('simulation-tab-skipped'));
     expect(screen.getByText(/跳过调仓（共 1 条）/)).toBeInTheDocument();
     expect(screen.getAllByText(/原因分布/).length).toBeGreaterThan(0);
-    expect(screen.getByText(/标的贡献/)).toBeInTheDocument();
-    expect(screen.getByText('12,345.6')).toBeInTheDocument();
-    // 标的展示「名称(代码)」：成交/回合/归因（sz161725）、跳过（sh515400）、基准（sh510300）
-    expect((await screen.findAllByText('白酒LOF(sz161725)')).length).toBeGreaterThan(0);
     expect(await screen.findByText('芯片ETF(sh515400)')).toBeInTheDocument();
-    expect(await screen.findByText(/沪深300ETF\(sh510300\)/)).toBeInTheDocument();
-    // 超链接不变：名称（代码）仍指向 K 线（成交/回合/归因三处链接 href 一致）
-    for (const link of screen.getAllByRole('link', { name: /白酒LOF\(sz161725\)/ })) {
-      expect(link).toHaveAttribute('href', '/kline?symbol=sz161725');
-    }
+
+    await userEvent.click(screen.getByTestId('simulation-tab-attribution'));
+    expect(screen.getAllByText(/标的贡献/).length).toBeGreaterThan(0);
+    // 基准标的：名称(代码) 纯文本展示（详情头始终可见；页签操作后名称请求已回填）
+    expect(await screen.findByText(/沪深300ETF\(sh510300\)/, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByText('12,345.6')).toBeInTheDocument();
+    expect(await screen.findByText('白酒LOF(sz161725)')).toBeInTheDocument();
     expect(getMock).toHaveBeenCalledWith('/simulations/wufu-rotation', { timeout: 60_000 });
   });
 
@@ -296,11 +309,12 @@ describe('模拟回测页', () => {
     await screen.findByTestId('simulation-detail');
     await waitFor(() => expect(detailCalls()).toBe(1));
 
-    await userEvent.click(screen.getByRole('button', { name: /双动量轮动/ }));
+    // 策略概览卡片已删：通过策略池表行切换
+    await userEvent.click(screen.getByRole('row', { name: /双动量轮动/ }));
     await waitFor(() => expect(detailCalls()).toBe(2));
 
     // 切回五福：版本签名未变，命中缓存，不再发起详情请求
-    await userEvent.click(screen.getByRole('button', { name: /五福轮动/ }));
+    await userEvent.click(screen.getByRole('row', { name: /五福轮动/ }));
     await waitFor(() => expect(screen.getByTestId('simulation-detail')).toBeInTheDocument());
     expect(detailCalls()).toBe(2);
   });
