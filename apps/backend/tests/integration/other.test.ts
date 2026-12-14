@@ -177,8 +177,14 @@ describe('Watch CRUD · 38-42', () => {
 
     const list = await bundle.app.inject({ method: 'GET', url: '/api/watch', headers: watchHeaders() });
     const rows = JSON.parse(list.body).data as Array<{ asset_code: string }>;
-    expect(rows.some((r) => r.asset_code === 'sz000003'), '裸码应补前缀落库').toBe(true);
-    expect(rows.some((r) => r.asset_code === '000003'), '不得落裸码行').toBe(false);
+    expect(
+      rows.some((r) => r.asset_code === 'sz000003'),
+      '裸码应补前缀落库',
+    ).toBe(true);
+    expect(
+      rows.some((r) => r.asset_code === '000003'),
+      '不得落裸码行',
+    ).toBe(false);
 
     const del = await bundle.app.inject({
       method: 'DELETE',

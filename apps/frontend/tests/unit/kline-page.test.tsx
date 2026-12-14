@@ -1191,7 +1191,9 @@ describe('Kline · 代码输入框智能搜索（SymbolAutocomplete）', () => {
       if (u.includes('/symbols/search')) {
         const q = String(cfg?.params?.q ?? '');
         if (q === '600000') {
-          return new Promise((resolve) => setTimeout(() => resolve(mockResponse(SEARCH_ROWS['600000'])), 500));
+          return new Promise((resolve) =>
+            setTimeout(() => resolve(mockResponse(SEARCH_ROWS['600000'])), 500),
+          );
         }
         return mockResponse(SEARCH_ROWS[q] ?? []);
       }
