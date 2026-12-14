@@ -235,18 +235,42 @@ export function YieldCurve({
   const H = 180;
   const PAD = { top: 12, right: 44, bottom: 24, left: 8 };
 
-  const values = points.map(
-    (p) => (caliber === 'price' ? p.total_assets_price_yield : p.total_assets_actual_yield) * 100,
-  );
+  /**
+   * 只保留收益率有限的点（T65 兜底 + PR #229 review）：
+   * `NaN` / `Infinity` 会经 `Math.max` / `Math.min` 污染整个坐标域，
+   * 使 `<path d>` 输出含 `NaN` 的坐标、整张图损坏 —— 仅靠文字兜底 `--` 救不了图形。
+   * 过滤后 `values` / `slotOf` / 命中圆统一按 `drawable` 重映射，避免索引错位。
+   */
+  const drawable = points
+    .map((p, originalIndex) => ({
+      point: p,
+      originalIndex,
+      value: (caliber === 'price' ? p.total_assets_price_yield : p.total_assets_actual_yield) * 100,
+    }))
+    .filter(({ value }) => Number.isFinite(value));
+
+  if (drawable.length === 0) {
+    return (
+      <div style={{ color: COLORS.textMuted, fontSize: TYPO.smallSize }}>
+        收益率数据异常（含非数值），暂无法绘制曲线
+      </div>
+    );
+  }
+
+  const chartPoints = drawable.map((d) => d.point);
+  const values = drawable.map((d) => d.value);
+  /** 过滤后仍要维持与柱状图同一 x 轴域：槽下标取自原始点的下标 */
+  const chartSlotOf = slotOf ? drawable.map((d) => slotOf[d.originalIndex] ?? d.originalIndex) : undefined;
+
   const max = Math.max(...values, 0);
   const min = Math.min(...values, 0);
   const range = max - min || 1;
   const chartW = W - PAD.left - PAD.right;
   const chartH = H - PAD.top - PAD.bottom;
 
-  const n = slotCount && slotCount > 0 ? slotCount : points.length;
+  const n = slotCount && slotCount > 0 ? slotCount : chartPoints.length;
   const x = (i: number) => {
-    const slot = slotOf ? (slotOf[i] ?? i) : i;
+    const slot = chartSlotOf ? chartSlotOf[i] : i;
     return PAD.left + (n === 1 ? chartW / 2 : (slot / (n - 1)) * chartW);
   };
   const y = (v: number) => PAD.top + ((max - v) / range) * chartH;
@@ -254,13 +278,9 @@ export function YieldCurve({
   const path = values.map((v, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
   const zeroY = y(0);
   const last = values[values.length - 1];
-  /**
-   * T65：数值异常（NaN / Infinity）时统一渲染 `--`，不渲染「NaN%」。
-   * 正常口径下后端 `user_asset_stat` 的收益率列是 NOT NULL 的有限值，
-   * 这里只是兜底 —— 避免脏数据把整张图变成 NaN 坐标。
-   */
-  const color = Number.isFinite(last) ? (last >= 0 ? COLORS.textSuccess : COLORS.danger) : COLORS.neutral;
-  const hovered = hoverIndex !== null ? points[hoverIndex] : null;
+  /** T65：数值异常点在进入绘制前已被剔除，这里的 `last` 必有有限值 */
+  const color = last >= 0 ? COLORS.textSuccess : COLORS.danger;
+  const hovered = hoverIndex !== null ? chartPoints[hoverIndex] : null;
 
   return (
     <div style={{ position: 'relative' }}>
@@ -303,17 +323,17 @@ export function YieldCurve({
         </text>
         {/* x 轴首尾日期 */}
         <text x={PAD.left} y={H - 6} fontSize={10} fill={COLORS.neutral}>
-          {points[0].trade_date}
+          {chartPoints[0].trade_date}
         </text>
         <text x={W - PAD.right} y={H - 6} fontSize={10} fill={COLORS.neutral} textAnchor="end">
-          {points[points.length - 1].trade_date}
+          {chartPoints[chartPoints.length - 1].trade_date}
         </text>
         {/*
           命中区（每个数据点一个透明圆）：鼠标移上去显示具体数值。
           ⚠️ `fill="transparent"` + `pointerEvents:'all'` —— `fill="none"` 的元素**不接收指针事件**，
           那样命中区就永远触发不了。
         */}
-        {points.map((p, i) => (
+        {chartPoints.map((p, i) => (
           <circle
             key={`${p.trade_date}-${i}`}
             data-testid={`yield-point-${i}`}
@@ -352,7 +372,7 @@ export function YieldCurve({
         </div>
       )}
       <div style={{ fontSize: TYPO.smallSize, marginTop: SPACING.gapTight, color }}>
-        期末收益率 {Number.isFinite(last) ? `${last.toFixed(2)}%` : '--'}（{CALIBER_LABEL[caliber]}）
+        期末收益率 {last.toFixed(2)}%（{CALIBER_LABEL[caliber]}）
       </div>
     </div>
   );
@@ -372,8 +392,14 @@ export function PnlBars({ slots }: { slots: CurveSlot[] }) {
   const chartW = W - PAD.left - PAD.right;
   const chartH = H - PAD.top - PAD.bottom;
 
-  const max = Math.max(...slots.map((s) => s.cashFlow), 0);
-  const min = Math.min(...slots.map((s) => s.cashFlow), 0);
+  /**
+   * 非有限盈亏一律按 0 参与几何计算（PR #229 review 同类兜底）：
+   * 任一 `NaN` 都会让 `Math.max` / `Math.min` 返回 `NaN`，整排柱的坐标随之损坏。
+   * 数值本身仍按原样在 `<title>` 中展示（非有限显示 `--`）。
+   */
+  const barValues = slots.map((s) => (Number.isFinite(s.cashFlow) ? s.cashFlow : 0));
+  const max = Math.max(...barValues, 0);
+  const min = Math.min(...barValues, 0);
   const range = max - min || 1;
   const zeroY = PAD.top + ((max - 0) / range) * chartH;
   const x = (i: number) => PAD.left + (slots.length === 1 ? chartW / 2 : (i / (slots.length - 1)) * chartW);
@@ -398,7 +424,8 @@ export function PnlBars({ slots }: { slots: CurveSlot[] }) {
           strokeDasharray="4 4"
         />
         {slots.map((s, i) => {
-          const yv = PAD.top + ((max - s.cashFlow) / range) * chartH;
+          const v = barValues[i];
+          const yv = PAD.top + ((max - v) / range) * chartH;
           const top = Math.min(yv, zeroY);
           const h = Math.max(1, Math.abs(zeroY - yv));
           return (
@@ -409,10 +436,10 @@ export function PnlBars({ slots }: { slots: CurveSlot[] }) {
               y={top}
               width={barW}
               height={h}
-              fill={s.cashFlow >= 0 ? COLORS.textSuccess : COLORS.danger}
+              fill={v >= 0 ? COLORS.textSuccess : COLORS.danger}
               fillOpacity={0.75}
             >
-              <title>{`${s.label}：${s.cashFlow.toFixed(2)}`}</title>
+              <title>{`${s.label}：${Number.isFinite(s.cashFlow) ? s.cashFlow.toFixed(2) : '--'}`}</title>
             </rect>
           );
         })}
