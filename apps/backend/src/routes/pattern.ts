@@ -53,6 +53,10 @@ interface AnnotatedPattern {
 const QFQ_VIEW_BY_CLASS: Record<string, string> = {
   stock: 'v_stock_qfq',
   etf: 'v_etf_qfq',
+  // T70：指数/板块/北交所宽基类无复权视图，形态识别直接用基表日线（点位即原始值）
+  index: 'raw_kline_daily',
+  block: 'raw_kline_daily',
+  bstock: 'raw_kline_daily',
 };
 
 const DEFAULT_DAYS = 120;
