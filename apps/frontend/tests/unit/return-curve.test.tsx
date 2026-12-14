@@ -72,6 +72,21 @@ describe('ReturnCurve · 非有限数值兜底', () => {
     expect(screen.getByTestId('pnl-bar-1')).toBeInTheDocument();
   });
 
+  it('YieldCurve 同槽位多点只保留最后一个（未分桶调用不重叠）', () => {
+    render(
+      <YieldCurve
+        caliber="price"
+        points={[point('2026-10-01', 0.01), point('2026-10-31', 0.03)]}
+        slotOf={[0, 0]}
+        slotCount={1}
+      />,
+    );
+
+    // 两点同槽 → 留最后一天，折线不退化为一竖线
+    expect(screen.getAllByTestId(/^yield-point-/)).toHaveLength(1);
+    expect(screen.getByText(/期末收益率 3\.00%/)).toBeInTheDocument();
+  });
+
   it('buildCurveSeries 非有限收益归一为 null；slotOfPoints 按原始点下标对齐槽位', () => {
     const points = [point('2026-08-31', 0.01), point('2026-09-30', Number.NaN), point('2026-10-31', 0.03)];
     const slots = buildCurveSeries(

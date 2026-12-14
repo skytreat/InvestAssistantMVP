@@ -225,6 +225,8 @@ export function YieldCurve({
   /**
    * 与上方柱状图共用的 x 轴域：`slotCount` = 周期槽总数；
    * `slotOf[k]` = **第 k 个原始点**（`points` 顺序）对应的槽下标（可用 `slotOfPoints` 生成）。
+   * 要求 `points` 已按周期分桶（如 `bucketByPeriod`）；若同一槽位仍有多个点，
+   * 内部只保留最后一个（与「每期取最后快照」一致），避免 x 坐标重叠。
    * 无效点被内部剔除后仍按原始下标取值，保证柱/线对齐；柱比线多一个周期（当月无快照）时
    * 线也不会自顾自铺满宽度。
    */
@@ -276,10 +278,25 @@ export function YieldCurve({
     );
   }
 
-  const chartPoints = drawable.map((d) => d.point);
-  const values = drawable.map((d) => d.value);
-  /** 过滤后仍要维持与柱状图同一 x 轴域：槽下标取自原始点的下标 */
-  const chartSlotOf = slotOf ? drawable.map((d) => slotOf[d.originalIndex] ?? d.originalIndex) : undefined;
+  /**
+   * 同一槽位只保留**最后一个**点（与 `bucketByPeriod`「每期取最后快照」一致）。
+   *
+   * `YieldCurve` 是公共组件，调用方可能传入未分桶的日频数据（同月/同季/同年多个点
+   * 映射到同一槽）。若不去重，这些点共享同一 x 坐标，折线会退化为竖线/单点
+   * （`slotOf` 的槽位也会重复）—— PR #229 review。
+   */
+  const pointBySlot = new Map<number, { point: HistoryPoint; value: number; slot: number }>();
+  for (const d of drawable) {
+    const slot = slotOf ? (slotOf[d.originalIndex] ?? d.originalIndex) : d.originalIndex;
+    // 后到的覆盖先到的：传参顺序即时间顺序时，每期留下最后一天的快照
+    pointBySlot.set(slot, { point: d.point, value: d.value, slot });
+  }
+  const uniquePoints = [...pointBySlot.values()].sort((a, b) => a.slot - b.slot);
+
+  const chartPoints = uniquePoints.map((d) => d.point);
+  const values = uniquePoints.map((d) => d.value);
+  /** 过滤 + 去重后仍维持与柱状图同一 x 轴域 */
+  const chartSlotOf = slotOf ? uniquePoints.map((d) => d.slot) : undefined;
 
   const max = Math.max(...values, 0);
   const min = Math.min(...values, 0);
