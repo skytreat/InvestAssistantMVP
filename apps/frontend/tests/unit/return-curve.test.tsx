@@ -94,5 +94,7 @@ describe('ReturnCurve · 非有限数值兜底', () => {
     expect(slots[3].yieldPct).toBeCloseTo(3);
     // 映射长度恒等于原始点数：中间无效点保留占位，剔除后不会整体错位
     expect(slotOfPoints(points, slots, 'monthly')).toEqual([1, 2, 3]);
+    // 页面提示条件（NaN 已归一为 null，`!Number.isFinite` 同时覆盖 null 与脏 NaN）
+    expect(slots.some((s) => !Number.isFinite(s.yieldPct))).toBe(true);
   });
 });

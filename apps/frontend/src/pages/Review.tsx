@@ -435,7 +435,8 @@ export default function Review() {
                   slotCount={curveSlots.length}
                   slotOf={curveLineSlots}
                 />
-                {curveSlots.some((s) => s.yieldPct === null) && (
+                {/* `buildCurveSeries` 已把非有限收益归一为 null；`Number.isFinite` 再兜一层直接脏数据 */}
+                {curveSlots.some((s) => !Number.isFinite(s.yieldPct)) && (
                   <div style={{ fontSize: TYPO.smallSize, color: COLORS.textMuted, marginTop: 4 }}>
                     当月暂无每日快照（行情库最后交易日之后无收盘价），累计收益率线止于上一有快照周期；
                     当月盈亏柱直接由成交现金流计算，无需行情。
