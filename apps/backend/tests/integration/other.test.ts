@@ -166,17 +166,39 @@ describe('Watch CRUD · 38-42', () => {
     expect(typeof body.data.id).toBe('number');
   });
 
+  it('裸码 POST /api/watch → 补前缀落库；裸码 DELETE 同样命中带前缀行', async () => {
+    const post = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/watch',
+      headers: watchHeaders(),
+      payload: { asset_code: '000003' },
+    });
+    expect(post.statusCode).toBe(201);
+
+    const list = await bundle.app.inject({ method: 'GET', url: '/api/watch', headers: watchHeaders() });
+    const rows = JSON.parse(list.body).data as Array<{ asset_code: string }>;
+    expect(rows.some((r) => r.asset_code === 'sz000003'), '裸码应补前缀落库').toBe(true);
+    expect(rows.some((r) => r.asset_code === '000003'), '不得落裸码行').toBe(false);
+
+    const del = await bundle.app.inject({
+      method: 'DELETE',
+      url: '/api/watch/000003',
+      headers: watchHeaders(),
+    });
+    expect(del.statusCode).toBe(200);
+  });
+
   it('相同 asset_code 再 POST 一次 → 409 DUPLICATE', async () => {
-    // 先造一条
+    // 先造一条（真实落库形态为带前缀；POST 入参规范化后与之比对）
     bundle.db.db
       .prepare('INSERT INTO user_asset_rel (user_id, asset_code, rel_type) VALUES (?, ?, ?)')
-      .run(watchUserId, '000002', 'watch');
+      .run(watchUserId, 'sz000002', 'watch');
 
     const res = await bundle.app.inject({
       method: 'POST',
       url: '/api/watch',
       headers: watchHeaders(),
-      payload: { asset_code: '000002' },
+      payload: { asset_code: 'sz000002' },
     });
     expect(res.statusCode).toBe(409);
     const body = JSON.parse(res.body);

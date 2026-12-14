@@ -671,7 +671,14 @@ export async function registerTradeRoutes(app: FastifyInstance) {
   app.get('/api/holding/:asset_code', async (request, reply) => {
     try {
       const user = (request as any).user;
-      const assetCode = (request.params as any).asset_code as string;
+      const rawAssetCode = (request.params as any).asset_code as string;
+      // 裸 6 位码（交易录入页在自动确认补前缀前可能以裸码查询）→ 与建仓/预检同口径规范化，
+      // 否则按裸码查不到带前缀代码落库的持仓，返回 qty=0 误导前端充足性校验
+      const assetCode =
+        normalizeAssetCode(
+          rawAssetCode,
+          /^\d{6}$/.test(rawAssetCode.trim()) ? buildCode6Dict(ConfigStore.getInstance().db) : undefined,
+        ) ?? rawAssetCode;
       const pos = calcPosition(user.sub, assetCode);
       reply.send(ok({ asset_code: assetCode, ...pos }));
     } catch (err) {

@@ -2,6 +2,16 @@ import type { FastifyInstance } from 'fastify';
 import { ConfigStore } from '../config/configStore.js';
 import { ok, fail } from '../lib/envelope.js';
 import { defaultMessage } from '../lib/errorMessages.js';
+import { buildCode6Dict, normalizeAssetCode } from '../services/assetCode.js';
+
+/**
+ * 裸 6 位码补前缀（与交易建仓同口径 `normalizeAssetCode`）：智能搜索框在自动确认补前缀前
+ * 点「加自选」会以裸码提交，不规范化会落一条裸码自选行，与全站带前缀代码不一致且删不掉。
+ * 仅裸码才建字典（带前缀原样小写化），字典歧义/未知段保留原样不猜。
+ */
+function normalizeWatchCode(raw: string, db: ReturnType<typeof ConfigStore.getInstance>['db']): string {
+  return normalizeAssetCode(raw, /^\d{6}$/.test(raw.trim()) ? buildCode6Dict(db) : undefined) ?? raw;
+}
 
 /**
  * user_asset_rel CRUD —— **自选（watch）部分**
@@ -45,14 +55,15 @@ function _crud(app: FastifyInstance, relType: 'watch') {
     const body = request.body as { asset_code?: string };
     if (!body?.asset_code) return reply.code(400).send(fail(400, 'PARAM_INVALID', 'asset_code 必填'));
     const db = ConfigStore.getInstance().db;
+    const assetCode = normalizeWatchCode(body.asset_code, db);
     try {
       const info = db
         .prepare(`INSERT INTO user_asset_rel (user_id, asset_code, rel_type) VALUES (?, ?, ?)`)
-        .run(user.sub, body.asset_code, relType);
+        .run(user.sub, assetCode, relType);
       reply.code(201).send(ok({ id: info.lastInsertRowid }));
     } catch (err: any) {
       if (String(err).includes('UNIQUE')) {
-        return reply.code(409).send(fail(409, 'DUPLICATE', `${body.asset_code} 已在 ${relType} 列表`));
+        return reply.code(409).send(fail(409, 'DUPLICATE', `${assetCode} 已在 ${relType} 列表`));
       }
       reply.code(500).send(fail(500, 'INTERNAL_ERROR', String(err)));
     }
@@ -61,8 +72,9 @@ function _crud(app: FastifyInstance, relType: 'watch') {
   // DELETE —— 软删除
   app.delete(`/api/${relType}/:asset_code`, async (request, reply) => {
     const user = (request as any).user;
-    const asset = (request.params as any).asset_code as string;
+    const rawAsset = (request.params as any).asset_code as string;
     const db = ConfigStore.getInstance().db;
+    const asset = normalizeWatchCode(rawAsset, db);
     const info = db
       .prepare(
         `UPDATE user_asset_rel SET is_deleted = 1

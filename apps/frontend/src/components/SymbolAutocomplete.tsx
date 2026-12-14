@@ -117,6 +117,10 @@ export default function SymbolAutocomplete({
 
   const handleChange = (v: string) => {
     userEditedRef.current = true;
+    // 键入即作废在途请求：seq 原只在下一次 fetch 发起时递增，fetch 在途期间继续键入时，
+    // 旧结果回来仍会因 seq 未变而被采纳 —— 唯一命中自动确认会把用户刚输入的内容覆盖掉。
+    // 在此推进序号后，在途结果一律因 seq 不符被丢弃（新输入的防抖搜索会重新发起）。
+    reqSeq.current++;
     onChange(v);
     setConfirmedName(null); // 重新编辑 → 清除确认态
   };

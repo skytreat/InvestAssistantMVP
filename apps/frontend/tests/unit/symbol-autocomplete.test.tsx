@@ -125,6 +125,30 @@ describe('T142 · 唯一命中自动确认 + 确认态提示', () => {
     expect(seen[seen.length - 1]).toBe('sh600519');
   });
 
+  it('fetch 在途期间继续键入 → 旧结果不得自动确认覆盖新输入', async () => {
+    // 手动控制 fetch 何时返回，让竞态窗口确定性成立（不依赖毫秒级时序）
+    let resolveFetch: (v: unknown) => void = () => undefined;
+    const pendingFetch = new Promise((r) => {
+      resolveFetch = r as (v: unknown) => void;
+    });
+    getMock.mockImplementation(async (_url: string, cfg?: { params?: Record<string, unknown> }) => {
+      const q = String(cfg?.params?.q ?? '');
+      if (q === '茅台') return pendingFetch;
+      return mockResponse([]);
+    });
+    renderWithRouter(<Harness />);
+    const user = userEvent.setup();
+    await user.type(input(), '茅台');
+    // 等防抖后 fetch 已发起且在途（pending 未 resolve）
+    await waitFor(() => expect(getMock).toHaveBeenCalled());
+    await user.type(input(), 'x');
+    // 此时才让旧 fetch 回来：修复前 seq 未推进，唯一命中自动确认会把输入覆盖回 sh600519
+    resolveFetch(mockResponse([{ symbol: 'sh600519', name: '贵州茅台' }]));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(input().value).toBe('茅台x');
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
   it('重新编辑 → 确认态清除', async () => {
     getMock.mockResolvedValue(mockResponse([{ symbol: 'sh600519', name: '贵州茅台' }] as never));
     renderWithRouter(<Harness />);
