@@ -41,7 +41,7 @@ describe('T85 判定映射：Requirements 失败级别 → 四态', () => {
   const spec: Array<[string, 'ERROR' | 'WARN']> = [
     ['C1', 'ERROR'],
     ['C2', 'ERROR'],
-    ['C3', 'WARN'],
+    ['C3', 'ERROR'], // 2026-12-13 裁决：原 WARN，因子滞后=当日全市场复权失真，提升 ERROR（见 Requirements §7.1）
     ['C4', 'WARN'],
     ['C5', 'WARN'],
     ['C6', 'WARN'],

@@ -50,15 +50,27 @@
 | floatmv | DOUBLE | 流通市值（元） | |
 | totalmv | DOUBLE | 总市值（元） | |
 
-### 1.4 `raw_adjust_factor` —— 后复权因子（逐标的逐日稀疏存储）
+### 1.4 `raw_adjust_factor` —— 后复权因子（逐标的逐日**稠密存储**）
 
 | 字段 | 类型 | 说明 | 备注 |
 |---|---|---|---|
-| symbol | VARCHAR | 标的代码 | |
-| **date** | **DATE** | **因子生效日期** | 除权除息日当天会有新因子；非除权日该 symbol 无行 |
+| symbol | VARCHAR | 标的代码 | 仅 stock/etf 类有行（指数/板块/B股/unknown 无） |
+| **date** | **DATE** | **因子生效日期** | 当日交易过的标的逐日一行：除权日为新因子、平时与前一日相同；无历史的新标的首日可能无行 |
 | **hfq_factor** | **DOUBLE** | **后复权因子** | 字段名是 `hfq_factor`，不是 `factor` |
 
-**重要**：这张表是**稀疏存储**——不是每个交易日都有行，只在除权除息日追加新因子。`v_stock_qfq` 视图用 `COALESCE(f.hfq_factor, 1)` 做左连接，意思是"没行就当因子=1"。
+#### 稠密口径（2026-12-13 生产实测，原"稀疏"表述错误）
+
+生产库按日计数 2026-12-01～12-10 每日 7758–7781 行，恰为当日交易的股票+ETF 数（例：12-10 共 7776 行 = 股票 5580 + ETF 2196，缺行 0），全表约 2184 万行。因子只在除权日跳变、平时逐日重复落行。
+
+#### 为什么是稠密模式（上游设计，tdx2db v2026.8.12 / commit `80b287b` 源码实证）
+
+1. **全量重算（刻意设计）**：`calc_factor` 每次运行都先 `TRUNCATE` 全表、再从 `raw_basic_daily` 全历史重算导入（`workflow/task_calc.go`）。上游 `calc/AGENTS.md` 明示 "full recalculation is intentional — preclose/factor depend on the entire history chain; NEVER change to incremental"——`gbbq` 参数一旦修订，其后全部因子都要追溯改变，增量维护易漂移。
+2. **算法逐日输出**：`calc/fq_quantaxis.go` 的 `calculateFullHfq`（QuantAxis 口径移植）逐日遍历 basics 且无条件每天 append 一行（源码注释："每天一条记录，和日线对齐"），仅在除权日按 `prevClose/PreClose` 累乘跳变。稀疏化（只在跳变日落行）是额外过滤，在全量管线里没有收益。
+3. **视图与双引擎迁就**：`model/views.go` 六个视图的 DuckDB/ClickHouse 共用同一份 SQL，全部用 `LEFT JOIN ... ON symbol+date` 精确日期连接——稠密保证命中，省去双引擎 ASOF 连接的语义差异。代价是千万级行数与每日全量重导（2026-12-10 实测约 90s）。
+
+#### 契约风险：视图正确性完全依赖稠密完整性
+
+视图以 `COALESCE(f.hfq_factor, 1)` 左连接精确日期取因子：**缺行时当日价按 `1/latest_hfq` 失真（非除权日也错）**；行在但除权日未跳变时，历史整体错位一个除权倍数。2026-12-11 生产事故（实施计划 I-44）：上游 `workflow/plan.go` 的 `NeedFactor = NeedDaily || factorLatest.Before(basicLatest)` 用补算前的旧 basic 日期比较，basic 与 factor 同停前一日时误判"因子无需重算"，basic 随后补齐而因子步被跳过，整批缺行。我方防线在库外：publish 结构门 `factor-latest-date` / `factor-coverage`（单标的覆盖）/ `factor-exdiv-jump`（除权跳变恒等式）+ C3（滞后 ERROR）+ C9（缺行计数），见 SDD §5.7。**视图由 tdx2db `InitSchema` 每次 `CREATE OR REPLACE`，禁止手工改 live 视图**（次日 cron 即还原）；缺行/未跳变只能按恒等式补数据后重新 publish。`deploy/quotes-update` 在 publish 前检测因子落后并限时自愈重跑一次 tdx2db（`quotePublish factor-lag` 退出 10 触发），仍落后才交给 publish 门拦截。
 
 ### 1.5 `raw_gbbq` —— 股本变迁 / 权息事件表（MVP 只取 category=1）
 
@@ -212,7 +224,7 @@ FROM raw_gbbq WHERE category = 1;
 | totalmv | DOUBLE | 总市值 | 来自 raw_basic_daily |
 | change_pct | DOUBLE | 涨跌幅（%） | 来自 raw_basic_daily |
 | amplitude | DOUBLE | 振幅（%） | 来自 raw_basic_daily |
-| hfq_factor | DOUBLE | 后复权因子（当日有效） | `COALESCE(raw_adjust_factor.hfq_factor, 1)` |
+| hfq_factor | DOUBLE | 后复权因子（当日有效） | `COALESCE(raw_adjust_factor.hfq_factor, 1)`（稠密契约见 §1.4：缺行时当日价失真） |
 | **qfq_factor** | **DOUBLE** | **前复权因子**（仅 _qfq / _bfq 视图有） | **`COALESCE(hfq_factor, 1) / latest_hfq`**，其中 `latest_hfq = argmax(hfq_factor, date)` |
 
 ### 2.3 复权公式速查

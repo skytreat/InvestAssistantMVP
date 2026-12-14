@@ -275,7 +275,7 @@ Environment=TDX2DB_ATTEMPT_TIMEOUT_SEC=1800 # 单次尝试上限，超时按失�
 
 读写分离后，发布链路固定为：tdx2db 只写 `quotes.live.duckdb` →
 `quotes-publish` 同目录生成临时快照（`COPY FROM DATABASE`）→ 结构门校验
-（能打开、无 `.wal`、必需表/视图、`max(date)` 与源一致、关键表非空、最新日无重复）
+（能打开、无 `.wal`、必需表/视图、`max(date)` 与源一致、关键表非空、最新日无重复、复权因子最新日与日线最新日一致、单标的因子覆盖齐全、除权日因子跳变符合恒等式）
 → 硬链接保留 `quotes.duckdb.prev` → 原子 `rename` → 写 `.quotes-generation`。
 权限统一 `invol:invol` `0600`（ADR-009）。发布后还会再探测一遍 serve：
 仅确定性结构硬失败才自动回退 `.prev`（`QUOTES_AUTO_REVERT_ON=structural`，
@@ -351,7 +351,7 @@ sudo journalctl -u caddy -f
 > （SQLite 的 `datetime('now','localtime')` 依赖它）。
 
 ```text
-17:00（北京时间）systemd timer -> quotes-update（flock → tdx2db 写 live 并失败自动重试 1 次 → publish 派生只读快照；未拆分时回退直写 serve）
+17:00（北京时间）systemd timer -> quotes-update（flock → tdx2db 写 live 并失败自动重试 1 次 → 因子落后日线时限时自愈重跑 1 次（`QUOTES_FACTOR_HEAL_TIMEOUT_SEC`，默认 600s）→ publish 派生只读快照；未拆分时回退直写 serve）
 17:01（北京时间）Fastify cron -> 读取 tdx2db 结果并写 system_log，然后 C1-C12 数据校验
 17:02（北京时间）Fastify cron -> 插件信号生成（依赖 DuckDB）
 17:03（北京时间）Fastify cron -> 除权事件同步

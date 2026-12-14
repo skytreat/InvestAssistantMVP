@@ -1,5 +1,6 @@
 import path from 'node:path';
 import {
+  checkFactorLag,
   DEFAULT_REQUIRED_OBJECTS,
   migrateToLive,
   publishSnapshot,
@@ -16,10 +17,12 @@ import {
  * 行情快照运维 CLI（ADR-034）。
  *
  * 用法（生产由 /usr/local/bin/quotes-* 包装）：
- *   quotePublish verify [--file <path>] [--expect-date YYYY-MM-DD]
- *   quotePublish publish [--live <path>] [--serve <path>] [--prev <path>] [--generation <path>]
- *   quotePublish revert  [--serve <path>] [--prev <path>] [--generation <path>]
- *   quotePublish migrate --source <serve> [--live <live>]
+ *   quotePublish verify     [--file <path>] [--expect-date YYYY-MM-DD]
+ *   quotePublish publish    [--live <path>] [--serve <path>] [--prev <path>] [--generation <path>]
+ *   quotePublish revert     [--serve <path>] [--prev <path>] [--generation <path>]
+ *   quotePublish migrate    --source <serve> [--live <live>]
+ *   quotePublish factor-lag [--live <path>]
+ *     因子落后日线时退出 10（供 quotes-update 自愈重跑）；未落后退出 0；查询失败退出 1。
  *
  * 路径默认值：
  *   serve       DUCKDB_PATH，默认 /opt/invol/IA_Prod/quotes.duckdb
@@ -167,6 +170,13 @@ async function runRevert(values: Map<string, string>): Promise<number> {
   return 0;
 }
 
+async function runFactorLag(values: Map<string, string>): Promise<number> {
+  const servePath = resolveServePath(values);
+  const result = await checkFactorLag(resolveLivePath(values, servePath));
+  console.log(JSON.stringify(result));
+  return result.lagging ? 10 : 0;
+}
+
 async function runMigrate(values: Map<string, string>): Promise<number> {
   const servePath = resolveServePath(values);
   const source = values.get('source');
@@ -196,13 +206,17 @@ async function main(): Promise<void> {
     case 'migrate':
       code = await runMigrate(args.values);
       break;
+    case 'factor-lag':
+      code = await runFactorLag(args.values);
+      break;
     default:
       console.error(
-        '用法：quotePublish <verify|publish|revert|migrate> [...]\n' +
-          '  verify  [--file <path>] [--expect-date YYYY-MM-DD]\n' +
-          '  publish [--live <path>] [--serve <path>] [--no-auto-revert]\n' +
-          '  revert  [--serve <path>]\n' +
-          '  migrate --source <serve> [--live <live>]',
+        '用法：quotePublish <verify|publish|revert|migrate|factor-lag> [...]\n' +
+          '  verify     [--file <path>] [--expect-date YYYY-MM-DD]\n' +
+          '  publish    [--live <path>] [--serve <path>] [--no-auto-revert]\n' +
+          '  revert     [--serve <path>]\n' +
+          '  migrate    --source <serve> [--live <live>]\n' +
+          '  factor-lag [--live <path>]   # 落后日线退出 10',
       );
       code = 2;
   }

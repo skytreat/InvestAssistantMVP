@@ -13,6 +13,7 @@ import { describe, it, expect, vi, afterAll } from 'vitest';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
+import { DuckDBInstance } from '@duckdb/node-api';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'invest-val2-'));
 const TEST_DB = path.join(tmpDir, 'val2-test.db');
@@ -266,6 +267,147 @@ describe('validator_deep — C9 复权因子抽样', () => {
     const c9 = summaries.find((s) => s.checkId === 'C9');
     expect(c9!.result).toBe('ERROR');
     mockMod.queryDuckDB.mockRestore();
+  });
+});
+
+/**
+ * C9 真实 DuckDB 夹具（2026-12-11 事故形态）：
+ * 视图按 tdx2db 的 COALESCE 口径简化复刻（v_*_hfq/bfq/qfq_factor 语义与真实视图一致）。
+ * - sh600001..sh600007：有因子历史（12-10）但 12-11 当日缺行 → 应计入 factor_mismatch
+ *   （7 只全缺使全局因子最大日停在 12-10，C3 滞后同场可观测）
+ * - sh600008：12-11 才上市、无任何因子历史 → 不计（COALESCE 1/latest 1 本就正确）
+ * 12-10 对照组：全部有因子行 → C9 PASS、C3 PASS
+ */
+// ⚠️ 独立目录：本文件其他 describe 的 cleanup() 会删共享 tmpDir，夹具必须隔离在外。
+// 在 beforeAll 中创建（不在模块顶层），并注册 exit 兜底，避免进程崩溃/超时时残留 /tmp 目录。
+let C9_FIXTURE_DIR = '';
+let C9_FIXTURE_PATH = '';
+
+async function createC9FixtureDb(): Promise<void> {
+  C9_FIXTURE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'invest-c9fixt-'));
+  C9_FIXTURE_PATH = path.join(C9_FIXTURE_DIR, 'c9-fixture.duckdb');
+  process.once('exit', () => {
+    try {
+      if (C9_FIXTURE_DIR) fs.rmSync(C9_FIXTURE_DIR, { recursive: true, force: true });
+    } catch {
+      /* exit 兜底清理失败不抛 */
+    }
+  });
+  const instance = await DuckDBInstance.create(C9_FIXTURE_PATH);
+  try {
+    const conn = await instance.connect();
+    try {
+      await conn.run(
+        'CREATE TABLE raw_kline_daily(symbol VARCHAR, date DATE, open DOUBLE, high DOUBLE, low DOUBLE, close DOUBLE, volume BIGINT, amount DOUBLE)',
+      );
+      await conn.run('CREATE TABLE raw_symbol_class(symbol VARCHAR, class VARCHAR)');
+      await conn.run('CREATE TABLE raw_adjust_factor(symbol VARCHAR, date DATE, hfq_factor DOUBLE)');
+      const latestCte =
+        'WITH lf AS (SELECT symbol, argmax(hfq_factor, date) AS latest_hfq FROM raw_adjust_factor GROUP BY symbol) ';
+      const fromJoin =
+        `FROM raw_kline_daily s INNER JOIN raw_symbol_class sc ON sc.symbol = s.symbol AND sc.class = 'stock' ` +
+        'LEFT JOIN raw_adjust_factor f ON f.symbol = s.symbol AND f.date = s.date LEFT JOIN lf ON lf.symbol = s.symbol';
+      await conn.run(
+        `CREATE VIEW v_stock_bfq AS ${latestCte}SELECT s.symbol, s.date, s.open, s.high, s.low, s.close, COALESCE(f.hfq_factor, 1) AS hfq_factor, COALESCE(f.hfq_factor, 1) / COALESCE(lf.latest_hfq, 1) AS qfq_factor ${fromJoin}`,
+      );
+      await conn.run(
+        `CREATE VIEW v_stock_hfq AS ${latestCte}SELECT s.symbol, s.date, round(s.close * COALESCE(f.hfq_factor, 1), 2) AS close, COALESCE(f.hfq_factor, 1) AS hfq_factor ${fromJoin}`,
+      );
+      await conn.run(
+        `CREATE VIEW v_stock_qfq AS WITH lf AS (SELECT symbol, argmax(hfq_factor, date) AS latest_hfq FROM raw_adjust_factor GROUP BY symbol) SELECT s.symbol, s.date, round(s.close * COALESCE(f.hfq_factor, 1) / COALESCE(lf.latest_hfq, 1), 2) AS close, COALESCE(f.hfq_factor, 1) / COALESCE(lf.latest_hfq, 1) AS qfq_factor FROM raw_kline_daily s INNER JOIN raw_symbol_class sc ON sc.symbol = s.symbol AND sc.class = 'stock' LEFT JOIN raw_adjust_factor f ON f.symbol = s.symbol AND f.date = s.date LEFT JOIN lf ON lf.symbol = s.symbol`,
+      );
+      const missingDay = ['sh600001', 'sh600002', 'sh600003', 'sh600004', 'sh600005', 'sh600006'];
+      for (const symbol of missingDay) {
+        await conn.run(`INSERT INTO raw_symbol_class VALUES ('${symbol}', 'stock')`);
+        await conn.run(
+          `INSERT INTO raw_kline_daily VALUES ('${symbol}', DATE '2026-12-10', 10, 10, 10, 10, 1000, 10000)`,
+        );
+        await conn.run(
+          `INSERT INTO raw_kline_daily VALUES ('${symbol}', DATE '2026-12-11', 10.5, 10.5, 10.5, 10.5, 1000, 10500)`,
+        );
+        await conn.run(`INSERT INTO raw_adjust_factor VALUES ('${symbol}', DATE '2026-12-10', 9.0)`);
+      }
+      await conn.run(`INSERT INTO raw_symbol_class VALUES ('sh600007', 'stock')`);
+      await conn.run(
+        `INSERT INTO raw_kline_daily VALUES ('sh600007', DATE '2026-12-10', 10, 10, 10, 10, 1000, 10000)`,
+      );
+      await conn.run(
+        `INSERT INTO raw_kline_daily VALUES ('sh600007', DATE '2026-12-11', 10.5, 10.5, 10.5, 10.5, 1000, 10500)`,
+      );
+      await conn.run(`INSERT INTO raw_adjust_factor VALUES ('sh600007', DATE '2026-12-10', 2.0)`);
+      await conn.run(`INSERT INTO raw_symbol_class VALUES ('sh600008', 'stock')`);
+      await conn.run(
+        `INSERT INTO raw_kline_daily VALUES ('sh600008', DATE '2026-12-11', 5, 5, 5, 5, 1000, 5000)`,
+      );
+    } finally {
+      conn.closeSync();
+    }
+  } finally {
+    instance.closeSync();
+  }
+}
+
+describe('validator_deep — C9 当日因子缺行（真实 DuckDB）', () => {
+  let origDuckPath: string | undefined;
+
+  async function runRealC9(tradeDate: string) {
+    const mockMod = await import('../../src/db/duckdb.js');
+    const origQuery = mockMod.queryDuckDB as (sql: string, params?: unknown[]) => Promise<unknown[]>;
+    vi.spyOn(mockMod, 'queryDuckDB').mockImplementation((async (sql: string, params?: unknown[]) => {
+      if (sql.includes('quote_rows') || sql.includes('WITH sample') || sql.includes('AS latest')) {
+        return origQuery(sql, params);
+      }
+      return [];
+    }) as never);
+    try {
+      return await runAllChecks(tradeDate);
+    } finally {
+      mockMod.queryDuckDB.mockRestore();
+    }
+  }
+
+  beforeAll(async () => {
+    await createC9FixtureDb();
+  });
+
+  afterAll(async () => {
+    const mockMod = await import('../../src/db/duckdb.js');
+    await mockMod.closeDuckDBInstance();
+    if (C9_FIXTURE_DIR) fs.rmSync(C9_FIXTURE_DIR, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    origDuckPath = process.env.DUCKDB_PATH;
+    process.env.DUCKDB_PATH = C9_FIXTURE_PATH;
+  });
+
+  afterEach(async () => {
+    const mockMod = await import('../../src/db/duckdb.js');
+    await mockMod.closeDuckDBInstance();
+    // 不调 cleanup()：它会删整个 tmpDir（夹具在其中），模块级 afterAll 统一收尾即可
+    if (origDuckPath !== undefined) process.env.DUCKDB_PATH = origDuckPath;
+    else delete process.env.DUCKDB_PATH;
+  });
+
+  it('有历史的标的当日缺因子行 → 计入 mismatch（7 只缺行 → C9 ERROR）；因子全局滞后 → C3 ERROR', async () => {
+    const mockMod = await import('../../src/db/duckdb.js');
+    await mockMod.closeDuckDBInstance();
+    const summaries = await runRealC9('2026-12-11');
+    const c9 = summaries.find((s) => s.checkId === 'C9')!;
+    expect(c9.result).toBe('ERROR');
+    expect(c9.detail).toContain('缺行');
+    expect(c9.detail).toContain('因子源不一致/缺行=7');
+    const c3 = summaries.find((s) => s.checkId === 'C3')!;
+    expect(c3.result).toBe('ERROR');
+    expect(c3.detail).toContain('复权因子最新日=2026-12-10');
+  });
+
+  it('因子齐全的交易日 → C9 PASS、C3 PASS（对照组，新股无历史不计）', async () => {
+    const mockMod = await import('../../src/db/duckdb.js');
+    await mockMod.closeDuckDBInstance();
+    const summaries = await runRealC9('2026-12-10');
+    expect(summaries.find((s) => s.checkId === 'C9')!.result).toBe('PASS');
+    expect(summaries.find((s) => s.checkId === 'C3')!.result).toBe('PASS');
   });
 });
 
