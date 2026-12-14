@@ -156,8 +156,8 @@ const DIRECTION_MAP: Record<string, 'buy' | 'sell' | 'hold'> = {
  * 不改变方向语义；`is_final` 仍保持在列尾（T58 断言依赖这一点）。
  */
 export const SIGNAL_INSERT_SQL = `INSERT OR IGNORE INTO user_strategy_signal
-     (user_id, asset_code, plugin_id, plugin_category, trade_date, direction, label, strength, metrics_json, origin, sub_category, is_final)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`;
+     (user_id, asset_code, plugin_id, plugin_category, trade_date, direction, label, strength, metrics_json, origin, sub_category, snapshot_json, is_final)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`;
 
 /** 信号来源：live = 日常链路（17:02 定时 / 手动触发）；replay = 区间回放补算 */
 export type SignalOrigin = 'live' | 'replay';
@@ -166,6 +166,41 @@ export type SignalOrigin = 'live' | 'replay';
 function serializeMetrics(metrics: Record<string, number> | undefined): string | null {
   if (!metrics) return null;
   return JSON.stringify(metrics);
+}
+
+/** T134：snapshot_json 体积上限（字节近似按字符数）；超限逐轮砍半 bars（保最近）直至达标 */
+const SNAPSHOT_JSON_MAX_CHARS = 64 * 1024;
+
+/**
+ * T134 触发快照序列化：无快照写 NULL；超限时从最旧端裁 bars（保留最近根）直至达标，
+ * bars 只剩 5 根仍超限则整体放弃快照（写 NULL 并记日志）——快照是回溯增强，绝不拖垮落库。
+ */
+function serializeSnapshot(snapshot: PluginSignal['snapshot']): string | null {
+  if (!snapshot) return null;
+  try {
+    let current: NonNullable<PluginSignal['snapshot']> = {
+      ...snapshot,
+      bars: [...snapshot.bars],
+    };
+    let text = JSON.stringify(current);
+    while (text.length > SNAPSHOT_JSON_MAX_CHARS && current.bars.length > 5) {
+      const keep = Math.max(5, Math.floor(current.bars.length / 2));
+      current = { ...current, bars: current.bars.slice(-keep) };
+      text = JSON.stringify(current);
+    }
+    if (text.length > SNAPSHOT_JSON_MAX_CHARS) {
+      writeSystemLog({
+        logType: 'signal_generate',
+        level: 'WARN',
+        message: '信号触发快照超限已放弃写入（snapshot_json=NULL）',
+        detail: `chars=${text.length}`,
+      });
+      return null;
+    }
+    return text;
+  } catch {
+    return null;
+  }
 }
 
 export interface PersistResult {
@@ -212,6 +247,7 @@ export function persistSignals(
           serializeMetrics(s.metrics),
           origin,
           subCategory,
+          serializeSnapshot(s.snapshot),
         );
         if (info.changes > 0) inserted++;
         else skipped++;
@@ -272,6 +308,7 @@ export function persistBatchSignals(
             serializeMetrics(s.metrics),
             origin,
             r.subCategory ?? null,
+            serializeSnapshot(s.snapshot),
           );
           if (info.changes > 0) inserted++;
           else skipped++;

@@ -213,6 +213,57 @@ export interface PluginSignal {
   timestamp: string; // ISO
   metrics?: Record<string, number>; // 指标明细，例如 { rsi: 28.5, period: 14 }
   detail?: string;
+  /**
+   * T134 触发快照（落 `user_strategy_signal.snapshot_json`）：由引擎在
+   * `executeAllPlugins` 标的域路径统一附加（预取缓存内取 bars，零额外 IO）；
+   * 插件自身一般不填。未附加（旧行为路径/回放外路径）⇒ 落 NULL。
+   */
+  snapshot?: SignalSnapshot;
+}
+
+/** T134：快照内单根日线（触发日及之前，按日期升序） */
+export interface SignalSnapshotBar {
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  amount: number;
+}
+
+/**
+ * T134 触发快照载荷（`snapshot_json`，v1）—— 契约见 SDD_v3 §10.4.1：
+ * - `bars`：触发日及之前最近 {@link SNAPSHOT_BAR_COUNT} 根日线（无前视）；
+ * - `params`：本次实际执行参数（已剔除运行时注入的 `symbol`）；
+ * - `configVersion`/`combo`：仅组合信号（组合配置版本 + 条件参数全量）；
+ * - 指标明细不重复存（已在 `metrics_json`）。
+ */
+export interface SignalSnapshot {
+  v: 1;
+  bars: SignalSnapshotBar[];
+  params?: Record<string, unknown>;
+  configVersion?: number | null;
+  combo?: {
+    comboId: string;
+    conditions: Array<{ pluginId: string; params: Record<string, unknown> }>;
+  };
+}
+
+/** T134：触发快照保留的日线根数 */
+export const SNAPSHOT_BAR_COUNT = 60;
+
+/** 把行情行裁成快照 bars（最近 N 根、只取契约字段） */
+export function buildSnapshotBars(rows: readonly DailyKline[]): SignalSnapshotBar[] {
+  return rows.slice(-SNAPSHOT_BAR_COUNT).map((r) => ({
+    date: r.date,
+    open: r.open,
+    high: r.high,
+    low: r.low,
+    close: r.close,
+    volume: r.volume,
+    amount: r.amount,
+  }));
 }
 
 /** 插件定义 —— SDD §5.3 StrategyPlugin 的增强版（execute 拿 ctx 而不是裸数组） */
@@ -2951,6 +3002,18 @@ export async function executeAllPlugins(options: ExecuteAllPluginsOptions = {}):
       results.push(res);
       if (res.status === 'SUCCESS') {
         stats.success += 1;
+        // T134：触发快照附加（bars 走预取缓存、零额外 IO；失败降级空 bars，绝不拖垮生成链路）
+        const { symbol: _runtimeSymbol, ...snapshotParams } = params;
+        for (const s of res.signals) {
+          if (s.snapshot) continue;
+          let bars: SignalSnapshotBar[] = [];
+          try {
+            bars = buildSnapshotBars(await ctx.getDailyKlines(s.symbol, SNAPSHOT_BAR_COUNT));
+          } catch {
+            bars = [];
+          }
+          s.snapshot = { v: 1, bars, params: snapshotParams };
+        }
         allSignals.push(...res.signals);
       } else if (res.status === 'TIMEOUT') {
         stats.timeout += 1;
@@ -2992,6 +3055,14 @@ export async function executeAllPlugins(options: ExecuteAllPluginsOptions = {}):
         symbols,
         plugins: monitorPlugins,
         runCondition: (plugin, params, symbol) => executePlugin(plugin, { ...params, symbol }, ctx),
+        // T134：组合信号快照 bars（同上走预取缓存）
+        loadBars: async (symbol) => {
+          try {
+            return buildSnapshotBars(await ctx.getDailyKlines(symbol, SNAPSHOT_BAR_COUNT));
+          } catch {
+            return [];
+          }
+        },
       });
       results.push(...comboOutcome.results);
       allSignals.push(...comboOutcome.signals);

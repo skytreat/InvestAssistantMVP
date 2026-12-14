@@ -135,6 +135,32 @@ describe('PA-06 组合执行器', () => {
     expect(outcome.stats).toEqual({ enabled: 1, ran: 1, matchedSignals: 1, failed: 0 });
   });
 
+  it('T134：合成信号携带快照（configVersion + 条件参数 + loadBars 的 bars）', async () => {
+    const combo = seedCombo([{ pluginId: 'a_plugin' }, { pluginId: 'b_plugin' }]);
+
+    const outcome = await executeCombos({
+      db,
+      userId: 1,
+      symbols: ['sh600000'],
+      plugins: [PLUGIN_A, PLUGIN_B],
+      runCondition: async (plugin) => exec(plugin.id, 'BUY', 0.5),
+      loadBars: async (symbol) => {
+        expect(symbol).toBe('sh600000');
+        return [{ date: '2026-11-07', open: 10, high: 11, low: 9, close: 10.5, volume: 100, amount: 1000 }];
+      },
+    });
+
+    expect(outcome.signals).toHaveLength(1);
+    const snapshot = outcome.signals[0].snapshot;
+    expect(snapshot?.v).toBe(1);
+    expect(snapshot?.configVersion).toBe(combo.configVersion);
+    expect(snapshot?.combo?.comboId).toBe(combo.id);
+    expect(snapshot?.combo?.conditions.map((c) => c.pluginId)).toEqual(['a_plugin', 'b_plugin']);
+    expect(snapshot?.bars).toEqual([
+      { date: '2026-11-07', open: 10, high: 11, low: 9, close: 10.5, volume: 100, amount: 1000 },
+    ]);
+  });
+
   it('混合方向 / 单条件跳过 → 不成立，结果记 SKIP(NO_SIGNAL)', async () => {
     const combo = seedCombo([{ pluginId: 'a_plugin' }, { pluginId: 'b_plugin' }]);
 
