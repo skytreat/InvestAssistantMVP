@@ -285,6 +285,52 @@ describe('T150 策略有效性页（/strategy/effectiveness）', () => {
     expect(screen.getByText('unknown_plugin')).toBeInTheDocument();
   });
 
+  it('组合名映射与报告同批加载：combos 延迟返回时分组表不先渲染、不得闪现 combo:<id>', async () => {
+    const adoption = {
+      adopted: 1,
+      ignored: 1,
+      pending: 0,
+      processed: 2,
+      insufficientSample: true,
+      adoptionRate: null,
+    };
+    getMock.mockImplementation(async (url: string) => {
+      switch (url) {
+        case '/strategy/plugins':
+          return mockResponse(PLUGINS);
+        case '/strategy/combos':
+          // 故意比 effectiveness 慢 300ms：同批加载（Promise.all）下报告必须等它 settle 才渲染
+          return new Promise((resolve) =>
+            setTimeout(() => resolve(mockResponse([{ id: 'c1', name: '我的组合策略', enabled: true }])), 300),
+          );
+        case '/strategy/effectiveness':
+          return mockResponse({
+            ...EFFECTIVENESS,
+            groups: [
+              {
+                groupBy: 'plugin',
+                value: 'combo:c1',
+                stats: [{ ...EMPTY_STATS, horizon: 't1' }],
+                feeModels: [],
+                adoption,
+              },
+            ],
+          });
+        case '/signal':
+          return mockResponse([]);
+        default:
+          return mockResponse({ data: [] });
+      }
+    });
+    renderWithRouter(<StrategyEffectiveness />);
+
+    // 以报告区必然出现的费率脚注为判别点：脚注一出现即同步断言组合中文名已在场。
+    // 若报告与 combos 无同步，脚注会先于 combos（300ms）渲染出来，分组值是 combo:c1 原始值 → 同步断言失败。
+    expect(await screen.findByText(/本次结果基于 ETF 口径（印花税 0 \/ 过户费 0）/)).toBeInTheDocument();
+    expect(screen.getByText('我的组合策略')).toBeInTheDocument();
+    expect(screen.queryByText('combo:c1')).not.toBeInTheDocument();
+  });
+
   it('标的列展示「名称(代码)」并链接到 K 线页', async () => {
     renderWithRouter(<StrategyEffectiveness />);
 

@@ -562,6 +562,12 @@ export default function Kline() {
       const seq = ++applySeqRef.current;
       const next = /^\d{6}$/.test(trimmed) ? await resolveBareCode(trimmed) : trimmed;
       if (seq !== applySeqRef.current) return; // 已被更新的提交取代
+      // 格式校验（与后端路由正则同口径）：不合法不发请求、不切标的 —— 当前图表原样保留，只在控制行提示。
+      // （此前直接提交 → 后端 400 且 load 失败路径清空 bars，好图表被一条输错的代码冲掉）
+      if (!/^(sh|sz|bj)\d{6}$/.test(next)) {
+        setErr(`代码格式不正确：请输入 6 位裸码（如 600000）或带市场前缀的代码（如 sh600000 / sz000001 / bj920001）`);
+        return;
+      }
       if (next !== trimmed) setSymbolInput(next);
       setSymbol(next);
       // 把标的写回 URL —— 便于分享 / 刷新保持

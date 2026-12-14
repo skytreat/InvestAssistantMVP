@@ -188,31 +188,32 @@ export default function StrategyEffectiveness() {
   const { pluginNameOf } = usePluginNames();
   /**
    * `combo:<id>` → 组合策略中文名（GET /strategy/combos，含已停用 —— 历史信号可能属于已停用组合）。
-   * `/strategy/plugins` 不含组合 ⇒ 不预取就只能显示 `combo:<id>` 原始值；取不到时静默回退原始值，不阻塞本页。
+   * `/strategy/plugins` 不含组合 ⇒ 不取就只能显示 `combo:<id>` 原始值；取不到时静默回退原始值，不阻塞本页。
+   *
+   * 与有效性报告**同批加载**（见 `loadEffectiveness` 的 Promise.all）：独立挂载 effect 预取会与报告请求竞态
+   * —— combos 慢于 effectiveness 时分组表先渲染、闪现 `combo:<id>` 原始值，待映射到达才换中文名；
+   * 同批 settle 后再 setState 则报告首帧即带中文名（取不到映射仍回退原始值，失败不阻塞报告）。
    */
   const [comboNameMap, setComboNameMap] = useState<Map<string, string>>(new Map());
-  useEffect(() => {
-    let cancelled = false;
+  const fetchComboNameMap = useCallback(async (): Promise<Map<string, string>> => {
+    const empty = new Map<string, string>();
     const req: unknown = api.get('/strategy/combos', { params: { include_disabled: 1 } });
-    if (!req || typeof (req as { then?: unknown }).then !== 'function') return;
-    (req as Promise<{ data: unknown }>)
-      .then((res) => {
-        if (cancelled || !isOkEnvelope(res.data)) return;
-        const list = (res.data as { data?: unknown }).data;
-        if (!Array.isArray(list)) return;
-        const next = new Map<string, string>();
-        for (const c of list as Array<{ id?: unknown; name?: unknown }>) {
-          if (typeof c?.id !== 'string') continue;
-          next.set(`combo:${c.id}`, typeof c?.name === 'string' && c.name ? c.name : `combo:${c.id}`);
-        }
-        setComboNameMap(next);
-      })
-      .catch(() => {
-        /* 组合名是装饰信息：失败回退显示 combo:<id> */
-      });
-    return () => {
-      cancelled = true;
-    };
+    if (!req || typeof (req as { then?: unknown }).then !== 'function') return empty;
+    try {
+      const res = await (req as Promise<{ data: unknown }>);
+      if (!isOkEnvelope(res.data)) return empty;
+      const list = (res.data as { data?: unknown }).data;
+      if (!Array.isArray(list)) return empty;
+      const next = new Map<string, string>();
+      for (const c of list as Array<{ id?: unknown; name?: unknown }>) {
+        if (typeof c?.id !== 'string') continue;
+        next.set(`combo:${c.id}`, typeof c?.name === 'string' && c.name ? c.name : `combo:${c.id}`);
+      }
+      return next;
+    } catch {
+      /* 组合名是装饰信息：失败回退显示 combo:<id>，不阻塞报告加载 */
+      return empty;
+    }
   }, []);
 
   // ── F4 Step B：有效性统计筛选 ────────────────────────────────────────────
@@ -243,7 +244,12 @@ export default function StrategyEffectiveness() {
     setEfLoading(true);
     setEfError(null);
     try {
-      const res = await api.get('/strategy/effectiveness', { params: efParams() });
+      // 报告与组合名映射同批 settle 再一起落 state：杜绝 combos 慢于报告时分组值闪现 combo:<id>
+      const [res, comboMap] = await Promise.all([
+        api.get('/strategy/effectiveness', { params: efParams() }),
+        fetchComboNameMap(),
+      ]);
+      setComboNameMap(comboMap);
       const payload = res.data?.data as EffectivenessReport | undefined;
       // 缺字段（旧后端 / mock）不渲染统计区，避免把不完整对象当报告
       if (isOkEnvelope(res.data) && payload?.meta) setReport(payload);
@@ -253,7 +259,7 @@ export default function StrategyEffectiveness() {
     } finally {
       setEfLoading(false);
     }
-  }, [efParams]);
+  }, [efParams, fetchComboNameMap]);
 
   useEffect(() => {
     void loadEffectiveness();

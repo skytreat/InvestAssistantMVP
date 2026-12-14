@@ -1184,6 +1184,26 @@ describe('Kline · 代码输入框智能搜索（SymbolAutocomplete）', () => {
     });
   });
 
+  it('手输格式不合法的代码回车 → 本地提示格式错误、不发 K 线请求、当前图表保留', async () => {
+    mockSearchAndKline();
+    const user = userEvent.setup();
+    const { default: Kline } = await import('../../src/pages/Kline');
+    renderWithRouter(<Kline />, { initialEntries: ['/kline'] });
+    await waitFor(() => expect(screen.getByTestId('kline-chart-stub')).toBeInTheDocument());
+    expect(screen.getByTestId('kline-chart-stub')).toHaveAttribute('data-bars', '30');
+
+    const input = screen.getByLabelText('代码：');
+    await user.clear(input);
+    await user.type(input, 'abc123');
+    await user.keyboard('{Enter}');
+
+    // 格式校验在前端拦截：控制行红字提示，且没有发出任何 /quote/abc123/kline 请求
+    expect(await screen.findByTestId('kline-error')).toHaveTextContent('代码格式不正确');
+    expect(klineCalls().some((c) => c.url.includes('abc123'))).toBe(false);
+    // 当前图表不被输错的代码冲掉（此前路径会切标的并在加载失败时清空 bars）
+    expect(screen.getByTestId('kline-chart-stub')).toHaveAttribute('data-bars', '30');
+  });
+
   it('手输完整代码按回车（无候选命中）→ 直接加载该代码', async () => {
     mockSearchAndKline();
     const user = userEvent.setup();
