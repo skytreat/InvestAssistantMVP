@@ -1,7 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../api/client';
 import { isOkEnvelope } from '../api/envelope';
-import { COLORS, TYPO } from '../theme/tokens';
+import { COLORS, RADIUS, TYPO } from '../theme/tokens';
+import Spinner from '../components/Spinner';
+// 收益曲线与交易复盘页共用同一实现（`components/ReturnCurve.tsx`）：
+// 本页只做**只读**展示 —— 不传 `onBackfilled`，故不会渲染「补齐历史快照」入口。
+import {
+  CALIBER_LABEL,
+  PnlBars,
+  YieldCurve,
+  bucketByPeriod,
+  buildCurveSeries,
+  slotOfPoints,
+  type Caliber,
+  type CurvePeriod,
+  type HistoryPoint,
+  type MonthlyCashFlowPoint,
+} from '../components/ReturnCurve';
 import { buttonStyle, cardStyle, errorStyle, pageContainerStyle, titleStyle } from './_shared';
 
 /**
@@ -13,6 +28,10 @@ import { buttonStyle, cardStyle, errorStyle, pageContainerStyle, titleStyle } fr
  *   - 费用单独显示（含最低佣金影响）
  *   - 口径说明入口（caliberNote，**必须存在**）
  * 券商维度筛选：?brokerCode= 参数（GET /api/portfolio/return 支持）
+ *
+ * 收益曲线（2026-12-14 owner 决策）：本页新增**只读**曲线视图，数据与复盘页同源
+ * （`/asset-stat/history` + `/asset-stat/monthly-cashflow`），周期/口径切换与复盘页一致；
+ * 复盘页保持原样（不迁移、不删减），补齐历史快照的写操作入口仍只在复盘页。
  */
 
 interface ReturnData {
@@ -38,6 +57,44 @@ export default function PortfolioReturn() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showNote, setShowNote] = useState(false);
+  // 收益曲线（只读）：周期/口径与复盘页一致（PRD §5.5 R2）
+  const [curvePeriod, setCurvePeriod] = useState<CurvePeriod>('monthly');
+  const [caliber, setCaliber] = useState<Caliber>('price');
+  const [history, setHistory] = useState<HistoryPoint[]>([]);
+  const [cashFlow, setCashFlow] = useState<MonthlyCashFlowPoint[]>([]);
+  const [curveLoading, setCurveLoading] = useState(true);
+
+  useEffect(() => {
+    setCurveLoading(true);
+    Promise.all([
+      api.get('/asset-stat/history', { params: { days: 365 } }),
+      api.get('/asset-stat/monthly-cashflow', { params: { months: 12 } }),
+    ])
+      .then(([h, cf]) => {
+        if (isOkEnvelope(h.data)) setHistory(h.data.data ?? []);
+        if (isOkEnvelope(cf.data)) setCashFlow(cf.data.data ?? []);
+      })
+      .catch(() => undefined)
+      .finally(() => setCurveLoading(false));
+  }, []);
+
+  const curvePoints = useMemo(() => bucketByPeriod(history, curvePeriod), [history, curvePeriod]);
+  /**
+   * 柱（当月现金流盈亏）+ 线（期末累计收益率）共用的一组周期槽。
+   * 槽比线上的点多一个（当月无快照）时，线按 `slotOf` 对齐，不会自己铺满横轴。
+   */
+  const curveSlots = useMemo(
+    () => buildCurveSeries(curvePoints, cashFlow, curvePeriod, caliber),
+    [curvePoints, cashFlow, curvePeriod, caliber],
+  );
+  /**
+   * 每个原始快照点对应的槽下标（长度 = `curvePoints.length`），用于柱/线 x 轴对齐。
+   * 无效点保留占位、由 `YieldCurve` 内部剔除 —— 不要改成只列有效点（会整体错位）。
+   */
+  const curveLineSlots = useMemo(
+    () => slotOfPoints(curvePoints, curveSlots, curvePeriod),
+    [curvePoints, curveSlots, curvePeriod],
+  );
 
   useEffect(() => {
     api
@@ -141,6 +198,91 @@ export default function PortfolioReturn() {
               <Row label="收益率" value={`${data.cash.rate}%`} />
               <Row label="逆回购利息" value={data.cash.repoInterest} />
               <Row label="货币 ETF 市值变动" value={data.cash.cashEtfChange} />
+            </div>
+          </div>
+
+          {/* 收益曲线（只读镜像，2026-12-14 owner 决策；写操作入口仍只在复盘页） */}
+          <div style={{ ...cardStyle, marginBottom: 16 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <h2 style={{ ...subtitleStyle, flex: 1, margin: 0 }}>收益曲线</h2>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {(
+                  [
+                    ['monthly', '月度'],
+                    ['quarterly', '季度'],
+                    ['yearly', '年度'],
+                  ] as [CurvePeriod, string][]
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    onClick={() => setCurvePeriod(k)}
+                    aria-pressed={curvePeriod === k}
+                    style={{
+                      padding: '3px 12px',
+                      fontSize: TYPO.smallSize,
+                      cursor: 'pointer',
+                      border: `1px solid ${curvePeriod === k ? COLORS.brand : COLORS.borderMedium}`,
+                      borderRadius: RADIUS.sm,
+                      background: curvePeriod === k ? COLORS.brand : COLORS.cardBg,
+                      color: curvePeriod === k ? COLORS.cardBg : COLORS.textSecondary,
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {/* 双口径切换（Requirements §5.4；与复盘页同一口径定义） */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', margin: '8px 0' }}>
+              {(
+                [
+                  ['price', '价格口径'],
+                  ['actual', '实际口径'],
+                ] as [Caliber, string][]
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  onClick={() => setCaliber(k)}
+                  aria-pressed={caliber === k}
+                  style={{
+                    ...buttonStyle,
+                    fontSize: TYPO.smallSize,
+                    padding: '3px 12px',
+                    background: caliber === k ? COLORS.brand : COLORS.cardBg,
+                    color: caliber === k ? COLORS.cardBg : COLORS.textSecondary,
+                    border: `1px solid ${COLORS.borderMedium}`,
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+              <span style={{ fontSize: TYPO.smallSize, color: COLORS.neutral }}>
+                {CALIBER_LABEL[caliber]}
+              </span>
+            </div>
+            {curveLoading ? (
+              <Spinner size={16} />
+            ) : (
+              <div>
+                {/* 柱：当月盈亏（现金流口径，含无快照的当月）；线：期末累计收益率 */}
+                {curveSlots.length > 0 && <PnlBars slots={curveSlots} />}
+                <YieldCurve
+                  points={curvePoints}
+                  caliber={caliber}
+                  slotCount={curveSlots.length}
+                  slotOf={curveLineSlots}
+                />
+                {/* `buildCurveSeries` 已把非有限收益归一为 null；`Number.isFinite` 再兜一层直接脏数据 */}
+                {curveSlots.some((s) => !Number.isFinite(s.yieldPct)) && (
+                  <div style={{ fontSize: TYPO.smallSize, color: COLORS.textMuted, marginTop: 4 }}>
+                    当月暂无每日快照（行情库最后交易日之后无收盘价），累计收益率线止于上一有快照周期；
+                    当月盈亏柱直接由成交现金流计算，无需行情。
+                  </div>
+                )}
+              </div>
+            )}
+            <div style={{ fontSize: TYPO.smallSize, color: COLORS.textMuted, marginTop: 8 }}>
+              只读视图：每日快照由 17:02 自动写入；历史快照补齐入口在「交易复盘」页。
             </div>
           </div>
 

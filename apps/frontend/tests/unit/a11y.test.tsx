@@ -457,7 +457,7 @@ describe('a11y 基线 · G3.4（axe 核心规则 0 critical）', () => {
      * 让 `html-has-lang` / `document-title` 这两条「文档级」规则也能被真实评估。
      */
     document.documentElement.setAttribute('lang', 'zh-CN');
-    document.title = 'InvestAssistant';
+    document.title = 'Invest-Assistant';
   });
 
   beforeEach(() => {

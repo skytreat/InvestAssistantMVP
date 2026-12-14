@@ -147,7 +147,12 @@ function ProtectedShell({ expiredFrom }: { expiredFrom: string | null }) {
         <div style={{ flex: 1, minWidth: 0 }}>
           {/* T64 · PRD §5.9：token 临近过期（剩余 < 1 天）时的轻量提示 */}
           <TokenExpiryNotice />
-          <hr style={{ margin: '16px 0' }} />
+          {/*
+            ⚠️ 下边距刻意小于上边距（16px / 8px）：上方要与导航区保持呼吸感，
+               下方要紧接页面首行文本（页面标题），避免「分隔线 → 标题」出现过大的空白。
+               `titleStyle` 已把 `<h1>` 的浏览器默认上边距归零，本段 8px 即最终视觉间距的一部分。
+          */}
+          <hr style={{ margin: '16px 0 8px' }} />
           <main>
             {/*
               T66 · `<Suspense>` 边界放在**路由出口处**（`<Outlet />` 外层），而不是 `<Routes>` 外层。

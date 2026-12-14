@@ -80,8 +80,9 @@ export default function Login() {
     }
   };
 
+  // 登录页不在布局壳内（上方没有分隔线）→ 顶部内边距保持常规 pagePadding
   return (
-    <div style={pageContainerStyle}>
+    <div style={{ ...pageContainerStyle, paddingTop: SPACING.pagePadding }}>
       <h1 style={titleStyle}>登录</h1>
       <div style={{ ...cardStyle, maxWidth: 400 }}>
         <form onSubmit={handleSubmit}>

@@ -114,7 +114,7 @@ export default function Settings() {
           <div style={cardStyle}>
             <div style={cardTitleStyle}>关于</div>
             <div style={{ fontSize: TYPO.bodySize, lineHeight: 1.9, color: COLORS.textSecondary }}>
-              <div>InvestAssistant MVP — 个人股票管理 + 策略信号系统</div>
+              <div>Invest-Assistant MVP — 个人股票管理 + 策略信号系统</div>
               <div>行情数据：通达信本地日线（DuckDB 行情层，只读）</div>
               {/*
                 ⚠️ ADR-018（2026-11-12）后此文案必须与代码一致：
