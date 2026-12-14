@@ -239,10 +239,14 @@ describe('cron_sequence_trigger — 运行层（仅真机，CI 跳过）', () =>
     expect(out).toMatch(/Finished tdx2db\.service/);
   });
 
-  itRun('cron_sequence_trigger (run): 反向验证 —— 停掉 timer 后本 describe 全 FAIL', () => {
-    // 纯占位：真机探针无法在单测里停 timer；此用例仅记录契约，
-    // 实际反向验证由 T102 的 gate 文档手工执行（见 G9.4）。
-    expect(true).toBe(true);
+  // T102 收口（2026-12-13）：原占位断言 `expect(true).toBe(true)` 已移除。
+  // 反向验证（停真机 timer 后探针必须变红）无法在单测内安全执行（停/启生产调度
+  // 不可逆自动化）⇒ 恒 skip 并登记于 tests/skip-allowlist.json；手工执行步骤与
+  // 预期输出见 docs/deploy.md「T102 真机反向验证（手工 gate）」。CI 与真机均 skip，
+  // 不再产生假绿（此前在真机上它恒 PASS，正是最危险的假绿形态）。
+  it.skip('cron_sequence_trigger (run): 反向验证 —— 停掉 timer 后本 describe 全 FAIL', () => {
+    // 手工 gate：按 deploy.md 步骤停 timer 后，上方三条真机探针必须 FAIL
+    // （list-timers 无 NEXT、journalctl 无新记录），恢复后必须全 PASS。
   });
 });
 
