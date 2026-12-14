@@ -50,7 +50,7 @@ describe('T61 前端测试基建冒烟', () => {
 
   it('Navbar 能渲染出品牌名', () => {
     renderWithRouter(React.createElement(Navbar));
-    expect(screen.getByText('InvestAssistant')).toBeInTheDocument();
+    expect(screen.getByText('Invest-Assistant')).toBeInTheDocument();
   });
 
   /**

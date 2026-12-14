@@ -201,7 +201,7 @@ describe('T66 · React.lazy 代码分割', () => {
 
     // fallback 出现时，导航栏 / 页脚仍在 DOM 里
     expect(screen.getByRole('status')).toBeInTheDocument();
-    expect(screen.getByText('InvestAssistant')).toBeInTheDocument();
+    expect(screen.getByText('Invest-Assistant')).toBeInTheDocument();
     expect(screen.getByText('本工具不构成投资建议，数据仅供参考')).toBeInTheDocument();
 
     await screen.findByText('【K线页面内容】');

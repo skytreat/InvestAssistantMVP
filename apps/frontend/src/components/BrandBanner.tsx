@@ -4,11 +4,11 @@ import { COLORS, RADIUS } from '../theme/tokens';
 /**
  * 品牌 Banner（顶栏左侧品牌区）
  *
- * 2026-12-14 owner 反馈「InvestAssistant 大字太单调」→ 从裸文字升级为「标识 + 字标 + 副标语」锁排：
+ * 2026-12-14 owner 反馈「Invest-Assistant 大字太单调」→ 从裸文字升级为「标识 + 字标 + 副标语」锁排：
  *
  * - **标识**：渐变圆角方块 + 白色上升 K 线（三根逐步抬高的蜡烛 + 趋势线），
  *   纯内联 SVG（不引图标库、不新增静态资源）；`aria-hidden` 装饰，语义由文字承担。
- * - **字标**：`InvestAssistant`（**保持单一文本节点** —— `getByText` 的既有契约不漂移），
+ * - **字标**：`Invest-Assistant`（**保持单一文本节点** —— `getByText` 的既有契约不漂移），
  *   深灰 → 品牌蓝的渐变文字（`background-clip: text`，暗端保证大字号 4.5:1 以上）。
  * - **副标语**：`投资研究台`，小号 + 字距拉开，作为品牌注脚；`compact`（<768px）时隐藏，
  *   避免窄屏顶栏换行拥挤（移动端入口由 hamburger 菜单承担，品牌不需要副标语）。
@@ -92,7 +92,7 @@ export default function BrandBanner({ compact = false }: BrandBannerProps) {
       </span>
 
       <span style={{ display: 'inline-flex', flexDirection: 'column', minWidth: 0 }}>
-        <span style={wordmarkStyle}>InvestAssistant</span>
+        <span style={wordmarkStyle}>Invest-Assistant</span>
         {!compact && <span style={taglineStyle}>投资研究台</span>}
       </span>
     </div>
