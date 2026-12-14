@@ -34,6 +34,9 @@ beforeEach(() => {
     if (url === '/portfolio/return') return Promise.resolve(mockResponse(RETURN_DATA));
     if (url === '/broker-import/batches')
       return Promise.resolve(mockResponse({ batches: [{ broker_code: 'gt' }] }));
+    // 只读收益曲线数据源（默认空 → 空态）
+    if (url === '/asset-stat/history') return Promise.resolve(mockResponse([]));
+    if (url === '/asset-stat/monthly-cashflow') return Promise.resolve(mockResponse([]));
     return Promise.reject(new Error(`unexpected get ${url}`));
   });
 });
@@ -71,6 +74,62 @@ describe('T147 收益页 /portfolio/return', () => {
         getMock.mock.calls.some((c) => c[0] === '/portfolio/return' && c[1]?.params?.brokerCode === 'gt'),
       ).toBe(true),
     );
+  });
+
+  it('收益曲线：有快照时渲染柱+线，周期/口径可切换，且无补齐按钮（只读）', async () => {
+    const user = (await import('@testing-library/user-event')).default.setup();
+    getMock.mockImplementation((url: string) => {
+      if (url === '/portfolio/return') return Promise.resolve(mockResponse(RETURN_DATA));
+      if (url === '/broker-import/batches') return Promise.resolve(mockResponse({ batches: [] }));
+      if (url === '/asset-stat/history')
+        return Promise.resolve(
+          mockResponse([
+            {
+              trade_date: '2026-06-30',
+              total_assets_price_yield: 0.015,
+              total_assets_actual_yield: 0.018,
+              total_profit_price: 1000,
+              total_profit_actual: 1200,
+            },
+            {
+              trade_date: '2026-07-31',
+              total_assets_price_yield: 0.021,
+              total_assets_actual_yield: 0.024,
+              total_profit_price: 1400,
+              total_profit_actual: 1700,
+            },
+          ]),
+        );
+      if (url === '/asset-stat/monthly-cashflow')
+        return Promise.resolve(
+          mockResponse([
+            { month: '2026-06', cashFlow: 1200, buyOut: 0, sellIn: 1000, dividend: 200 },
+            { month: '2026-07', cashFlow: -300, buyOut: 300, sellIn: 0, dividend: 0 },
+          ]),
+        );
+      return Promise.reject(new Error(`unexpected get ${url}`));
+    });
+    renderWithRouter(<PortfolioReturn />, { initialEntries: ['/portfolio/return'] });
+
+    await waitFor(() => expect(screen.getByTestId('yield-point-0')).toBeInTheDocument());
+    expect(screen.getByTestId('yield-point-1')).toBeInTheDocument();
+    expect(screen.getByTestId('pnl-bar-0')).toBeInTheDocument();
+    expect(screen.getByText(/期末收益率 2\.10%/)).toBeInTheDocument();
+    // 只读：不渲染「补齐历史快照」入口（写操作仍只在复盘页）
+    expect(screen.queryByTestId('backfill-snapshots')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: '季度' }));
+    expect(screen.getByRole('button', { name: '季度' })).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(screen.getByRole('button', { name: '实际口径' }));
+    expect(screen.getByRole('button', { name: '实际口径' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getAllByText(/实际口径（含分红现金流）/).length).toBeGreaterThan(0);
+  });
+
+  it('收益曲线：无快照时展示空态文案且无补齐按钮', async () => {
+    renderWithRouter(<PortfolioReturn />, { initialEntries: ['/portfolio/return'] });
+    await waitFor(() => expect(screen.getByText('暂无历史快照（每天 17:02 自动写入）')).toBeInTheDocument());
+    expect(screen.queryByTestId('backfill-snapshots')).toBeNull();
   });
 });
 
