@@ -6,6 +6,7 @@ import { extractErrorMessageOrErrorMessage } from '../api/errors';
 import { COLORS, RADIUS, SPACING, TYPO } from '../theme/tokens';
 import { titleStyle } from '../theme/styles';
 import Spinner from '../components/Spinner';
+import SymbolAutocomplete from '../components/SymbolAutocomplete';
 import Breadcrumbs from '../components/Breadcrumbs';
 import KlineParamPanel from '../components/KlineParamPanel';
 import WatchButton from '../components/WatchButton';
@@ -50,6 +51,9 @@ import type { PatternApiItem } from '../indicators/klinePatterns';
  * 1. **取数**：`GET /api/quote/:symbol/kline?days=&fq=`（🔴 真实路由，见下方「两个必修 bug」）
  * 2. **算指标**（前端）：`buildChartBars` 把 MA/MACD/RSI/KDJ 算好并灌进每根 K 线
  * 3. **画图**：`KlineChart` 组件（`React.lazy` 按需加载，klinecharts 独立 chunk）
+ * 4. **代码智能搜索**：代码输入框走 `SymbolAutocomplete`（与交易录入页同源的联想组件）——
+ *    输代码 / 中文名 / 拼音均可搜（`GET /api/symbols/search`），选中（点击 / ↑↓+Enter /
+ *    唯一命中自动确认）即加载，手输完整代码按回车或点「加载」亦可
  *
  * ## 🔴 T71：指标参数实时生效（零网络请求）
  *
@@ -197,7 +201,6 @@ export default function Kline() {
 
   const [symbolInput, setSymbolInput] = useState(urlSymbol || DEFAULT_SYMBOL);
   const [symbol, setSymbol] = useState(urlSymbol || DEFAULT_SYMBOL);
-  const [symbolSuggestions, setSymbolSuggestions] = useState<Array<{ symbol: string; name: string }>>([]);
   /** 当前标的的**名称**（来自现有标的元数据接口 `GET /api/symbols/search`，不新增数据源）*/
   const [symbolName, setSymbolName] = useState<string | null>(null);
   const [fq, setFq] = useState<'qfq' | 'hfq' | 'bfq'>('qfq');
@@ -258,30 +261,6 @@ export default function Kline() {
     setSymbolInput(urlSymbol);
     setSymbol(urlSymbol);
   }, [urlSymbol]);
-
-  // 代码输入框 autocomplete：输入变化时查询 /symbols/search
-  // ⚠️ 首次 mount 不触发（symbolInput 有默认值 sh600000，但用户并未输入）
-  const hasTypedRef = useRef(false);
-  useEffect(() => {
-    const kw = symbolInput.trim();
-    if (kw.length === 0 || !hasTypedRef.current) {
-      setSymbolSuggestions([]);
-      return;
-    }
-    const timer = setTimeout(async () => {
-      try {
-        const res = await api.get('/symbols/search', { params: { q: kw } });
-        if (isOkEnvelope(res.data) && Array.isArray(res.data.data)) {
-          setSymbolSuggestions(res.data.data as Array<{ symbol: string; name: string }>);
-        } else {
-          setSymbolSuggestions([]);
-        }
-      } catch {
-        setSymbolSuggestions([]);
-      }
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [symbolInput]);
 
   /** 取数：K 线（**含信号指标明细** `metrics_json` —— T73 起随 K 线一并下发）*/
   const load = useCallback(
@@ -528,14 +507,21 @@ export default function Kline() {
     [symbol, fq, days, period, loadSeq, rawBars.length],
   );
 
-  /** 提交输入框里的代码 */
-  const applySymbol = useCallback(() => {
-    const next = symbolInput.trim().toLowerCase();
-    if (!next) return;
-    setSymbol(next);
-    // 把标的写回 URL —— 便于分享 / 刷新保持
-    setSearchParams({ symbol: next }, { replace: true });
-  }, [symbolInput, setSearchParams]);
+  /**
+   * 提交标的代码（加载图表 + 写回 URL）。
+   * `raw` 供智能搜索选中时直接传入候选代码 —— 此时 `symbolInput` state 尚未更新，
+   * 读它会拿到旧输入（选中的股票还没填进去就被当成旧代码加载）。
+   */
+  const applySymbol = useCallback(
+    (raw?: string) => {
+      const next = (raw ?? symbolInput).trim().toLowerCase();
+      if (!next) return;
+      setSymbol(next);
+      // 把标的写回 URL —— 便于分享 / 刷新保持
+      setSearchParams({ symbol: next }, { replace: true });
+    },
+    [symbolInput, setSearchParams],
+  );
 
   /** 手工画线：保存新标注（落点校验已由 `KlineChart` 在保存前完成）*/
   const handleCreateOverlay = useCallback(async (draft: OverlayDraft): Promise<OverlaySaveResult> => {
@@ -627,35 +613,25 @@ export default function Kline() {
         {/*
           T63：`<label htmlFor>` + 控件 `id` 的「兄弟」结构（便于读屏与自动化按标签定位）。
         */}
-        <div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: SPACING.gapTight }}>
           <label htmlFor="kline-input-symbol" style={{ fontSize: TYPO.bodySize }}>
             代码：
           </label>
-          <input
-            id="kline-input-symbol"
-            value={symbolInput}
-            onChange={(e) => {
-              hasTypedRef.current = true;
-              setSymbolInput(e.target.value);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') applySymbol();
-            }}
-            placeholder="如 sh600000"
-            list="kline-symbol-list"
-            style={{
-              padding: '4px 8px',
-              marginLeft: SPACING.gapTight,
-              width: 120,
-              border: `1px solid ${COLORS.borderMedium}`,
-              borderRadius: RADIUS.sm,
-            }}
-          />
-          <datalist id="kline-symbol-list">
-            {symbolSuggestions.map((s) => (
-              <option key={s.symbol} value={s.symbol} label={s.name} />
-            ))}
-          </datalist>
+          {/*
+            代码智能搜索（与交易录入页同源）：输代码 / 中文名 / 拼音 → 联想下拉；
+            选中即加载（onSelect），无高亮时回车直接加载手输代码（onKeyDown）。
+          */}
+          <div style={{ width: 220, maxWidth: '70vw' }}>
+            <SymbolAutocomplete
+              id="kline-input-symbol"
+              value={symbolInput}
+              onChange={setSymbolInput}
+              onSelect={(opt) => applySymbol(opt.symbol)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') applySymbol();
+              }}
+            />
+          </div>
         </div>
         <div>
           <label htmlFor="kline-select-fq" style={{ fontSize: TYPO.bodySize }}>
@@ -748,7 +724,7 @@ export default function Kline() {
           </label>
         </div>
         <button
-          onClick={applySymbol}
+          onClick={() => applySymbol()}
           disabled={loading}
           aria-busy={loading}
           style={{

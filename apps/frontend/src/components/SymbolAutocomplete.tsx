@@ -28,6 +28,16 @@ export interface SymbolAutocompleteProps {
   onChange: (val: string) => void;
   /** 控件 id —— 供外层 `<label htmlFor>` 建立程序化关联（T63）*/
   id: string;
+  /**
+   * 选中候选时回调（点击 / ↑↓+Enter / 唯一命中自动确认都会触发）。
+   * 交易录入页不传 ⇒ 行为不变；K 线页据此「选中即加载」。
+   */
+  onSelect?: (opt: SymbolOption) => void;
+  /**
+   * Enter 键回调 —— 仅当下拉未打开、或打开但无高亮项（即组件没有消费这次 Enter 去选中）时触发，
+   * 供 K 线页「手输代码后回车加载」；TradeInput 不传 ⇒ 无此行为。
+   */
+  onKeyDown?: (e: React.KeyboardEvent) => void;
 }
 
 /** 防抖 200ms（T142）*/
@@ -35,7 +45,13 @@ const DEBOUNCE_MS = 200;
 /** 候选上限（T142）*/
 const MAX_OPTIONS = 10;
 
-export default function SymbolAutocomplete({ value, onChange, id }: SymbolAutocompleteProps) {
+export default function SymbolAutocomplete({
+  value,
+  onChange,
+  id,
+  onSelect,
+  onKeyDown,
+}: SymbolAutocompleteProps) {
   const [options, setOptions] = useState<SymbolOption[]>([]);
   const [open, setOpen] = useState(false);
   const [highlightIdx, setHighlightIdx] = useState(-1);
@@ -44,6 +60,12 @@ export default function SymbolAutocomplete({ value, onChange, id }: SymbolAutoco
 
   // 竞态防护：只采纳最新一次请求的结果（防抖 + 异步返回交错）
   const reqSeq = useRef(0);
+
+  /**
+   * 用户是否亲手改过输入框。初始值 / 父组件程序化写入（如 K 线页 URL `?symbol=` 同步）
+   * 不触发搜索 —— 否则页面一加载就发请求并可能弹出「无匹配标的」，用户并未输入却被下拉框糊脸。
+   */
+  const userEditedRef = useRef(false);
 
   const query = value.trim();
 
@@ -73,6 +95,7 @@ export default function SymbolAutocomplete({ value, onChange, id }: SymbolAutoco
 
   /** T142：防抖 —— 停止输入 200ms 后才发请求 */
   useEffect(() => {
+    if (!userEditedRef.current) return; // 初始值 / 程序化写入不搜索（见 userEditedRef 注释）
     if (query.length < 2) {
       setOptions([]);
       setOpen(false);
@@ -89,25 +112,37 @@ export default function SymbolAutocomplete({ value, onChange, id }: SymbolAutoco
     setOpen(false);
     setOptions([]);
     setConfirmedName(opt.name || opt.symbol);
+    onSelect?.(opt);
   };
 
   const handleChange = (v: string) => {
+    userEditedRef.current = true;
     onChange(v);
     setConfirmedName(null); // 重新编辑 → 清除确认态
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (!open) return;
-    if (e.key === 'ArrowDown') {
+    if (open && e.key === 'ArrowDown') {
       e.preventDefault();
       setHighlightIdx((i) => Math.min(i + 1, options.length - 1));
-    } else if (e.key === 'ArrowUp') {
+      return;
+    }
+    if (open && e.key === 'ArrowUp') {
       e.preventDefault();
       setHighlightIdx((i) => Math.max(i - 1, 0));
-    } else if (e.key === 'Enter' && highlightIdx >= 0) {
-      e.preventDefault();
-      select(options[highlightIdx]);
-    } else if (e.key === 'Escape') {
+      return;
+    }
+    if (e.key === 'Enter') {
+      if (open && highlightIdx >= 0) {
+        // 组件消费这次 Enter（选中高亮项）⇒ 不再向父组件转交，避免「选一个又加载旧输入」双触发
+        e.preventDefault();
+        select(options[highlightIdx]);
+        return;
+      }
+      onKeyDown?.(e);
+      return;
+    }
+    if (open && e.key === 'Escape') {
       setOpen(false);
     }
   };

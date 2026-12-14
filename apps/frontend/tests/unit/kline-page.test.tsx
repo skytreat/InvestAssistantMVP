@@ -1089,3 +1089,83 @@ describe('Kline · 行情写窗口降级', () => {
     expect(screen.queryByTestId('kline-error')).not.toBeInTheDocument();
   });
 });
+
+describe('Kline · 代码输入框智能搜索（SymbolAutocomplete）', () => {
+  const SEARCH_ROWS: Record<string, Array<{ symbol: string; name: string }>> = {
+    浦发: [
+      { symbol: 'sh600000', name: '浦发银行' },
+      { symbol: 'sh600001', name: '浦发二号' },
+    ],
+    茅台: [{ symbol: 'sh600519', name: '贵州茅台' }],
+    sh600519: [{ symbol: 'sh600519', name: '贵州茅台' }],
+  };
+
+  function mockSearchAndKline() {
+    getMock.mockImplementation(async (url: string, cfg?: { params?: Record<string, unknown> }) => {
+      const u = String(url);
+      if (u.includes('/symbols/search')) {
+        const q = String(cfg?.params?.q ?? '');
+        // 标题区名称查询走精确代码）——与联想共用同一 mock 对象即可
+        return mockResponse(SEARCH_ROWS[q] ?? []);
+      }
+      if (u.includes('/kline')) {
+        return mockResponse(klinePayload(makeBars(30)));
+      }
+      return mockResponse([]);
+    });
+  }
+
+  it('输中文名联想出候选（含名称），点击候选即加载该标的 K 线', async () => {
+    mockSearchAndKline();
+    const user = userEvent.setup();
+    const { default: Kline } = await import('../../src/pages/Kline');
+    renderWithRouter(<Kline />, { initialEntries: ['/kline?symbol=sh600519'] });
+    await waitFor(() => expect(screen.getByTestId('kline-chart-stub')).toBeInTheDocument());
+    // URL 同步来的初始值不该自己弹联想下拉
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+
+    const input = screen.getByLabelText('代码：');
+    await user.clear(input);
+    await user.type(input, '浦发');
+    const listbox = await screen.findByRole('listbox');
+    expect(within(listbox).getByRole('option', { name: /sh600000/ })).toHaveTextContent('浦发银行');
+
+    await user.click(within(listbox).getByRole('option', { name: /sh600000/ }));
+    await waitFor(() => {
+      expect(klineCalls().some((c) => c.url.startsWith('/quote/sh600000/kline'))).toBe(true);
+    });
+    await waitFor(() => expect(input).toHaveValue('sh600000'));
+  });
+
+  it('唯一命中（输中文名只匹配一只）→ 自动填入完整代码并直接加载', async () => {
+    mockSearchAndKline();
+    const user = userEvent.setup();
+    const { default: Kline } = await import('../../src/pages/Kline');
+    renderWithRouter(<Kline />, { initialEntries: ['/kline'] });
+    await waitFor(() => expect(screen.getByTestId('kline-chart-stub')).toBeInTheDocument());
+
+    const input = screen.getByLabelText('代码：');
+    await user.clear(input);
+    await user.type(input, '茅台');
+    await waitFor(() => {
+      expect(klineCalls().some((c) => c.url.startsWith('/quote/sh600519/kline'))).toBe(true);
+    });
+    await waitFor(() => expect(input).toHaveValue('sh600519'));
+  });
+
+  it('手输完整代码按回车（无候选命中）→ 直接加载该代码', async () => {
+    mockSearchAndKline();
+    const user = userEvent.setup();
+    const { default: Kline } = await import('../../src/pages/Kline');
+    renderWithRouter(<Kline />, { initialEntries: ['/kline'] });
+    await waitFor(() => expect(screen.getByTestId('kline-chart-stub')).toBeInTheDocument());
+
+    const input = screen.getByLabelText('代码：');
+    await user.clear(input);
+    await user.type(input, 'sz000001');
+    await user.keyboard('{Enter}');
+    await waitFor(() => {
+      expect(klineCalls().some((c) => c.url.startsWith('/quote/sz000001/kline'))).toBe(true);
+    });
+  });
+});
