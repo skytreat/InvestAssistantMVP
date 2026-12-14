@@ -1286,7 +1286,7 @@ tdx2db 原生产出，**不做任何 schema 变更**。MVP 只读子集如下：
 |---|---|---|---|
 | `raw_kline_daily` | 不复权日线 OHLCV | C11 跨源校验取不复权价 | `date`, `symbol`, `open/high/low/close`, `volume`, `amount` |
 | `raw_basic_daily` | 前收盘价 + 市值/换手率 | C11 取 `preclose`（raw_kline_daily 没有这个字段） | `date`, `symbol`, `preclose`, `turnover`, `floatmv`, `totalmv` |
-| `raw_adjust_factor` | 后复权因子（**稀疏存储，只在除权日追加**） | C9 校验因子计算 | `date`, `symbol`, `hfq_factor`（⚠️ 字段名是 `hfq_factor` 不是 `factor`） |
+| `raw_adjust_factor` | 后复权因子（**稠密存储：当日交易的股票/ETF 逐日一行**，设计依据见 `docs/tdx2db_schema.md` §1.4） | C3/C9 校验 + publish 门因子三查 | `date`, `symbol`, `hfq_factor`（⚠️ 字段名是 `hfq_factor` 不是 `factor`） |
 | `raw_gbbq` | 股本变迁 / 权息事件 | C8/C10 除权校验 + 除权自动导入 | `category`, `symbol`, `date`, `c1`–`c4`。**MVP 只取 `category=1`**（除权除息）：`date`=ex_date，`c1/10`=每股分红，`c3/10`=每股送转比例，**c2 和 c4 永远=0**（2020年以来零例外）。category=2（通达信内部复权因子链）、category=5（股本快照）MVP 完全忽略 |
 | `raw_holidays` | **休市日黑名单（只有休市日，无 is_trading_day 列）** | C1 历史日期过滤、C2 交易日判断 | 只有 `date` 一列。有行=休市日，没行=交易日（或周末）。⚠️ I-20 实测：680 行中落在 2020~2030 区间且有行情/有日线的 = 0 行 |
 | `raw_symbol_class` | 品种分类 | 视图路由依赖 | `symbol`, `class`（实测值：`stock` / `etf` / `index` / `bond`） |
