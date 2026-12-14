@@ -38,8 +38,16 @@ import {
 } from './_shared';
 
 // 2026-12-14：收益曲线的纯函数/组件已下沉到 `components/ReturnCurve.tsx`（收益页复用同一实现）。
-// 既有测试仍从本页 import 这些纯函数 —— 继续 re-export，保持契约不漂移。
-export { bucketByPeriod, buildCurveSeries, periodKeyOf } from '../components/ReturnCurve';
+// 既有测试仍从本页 import 这些纯函数 —— 继续 re-export **原导出面**
+// （`bucketByPeriod` / `buildCurveSeries` / `periodKeyOf` / `periodLabelOf` / `CurveSlot`），保持契约不漂移。
+// 新代码请直接从 `components/ReturnCurve` 引入（如 `slotOfPoints`，本页此前从未导出过）。
+export {
+  bucketByPeriod,
+  buildCurveSeries,
+  periodKeyOf,
+  periodLabelOf,
+  type CurveSlot,
+} from '../components/ReturnCurve';
 
 interface TradeRow {
   id: number;
