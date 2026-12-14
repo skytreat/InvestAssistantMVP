@@ -101,10 +101,9 @@ export default function ComboEditor({ plugins, initial, onSaved, onCancel }: Pro
   const candidates = plugins.filter(isComboConditionCandidate);
   const [name, setName] = useState(initial?.name ?? '');
   const [assetScope, setAssetScope] = useState(initial?.assetScope ?? 'all');
-  const [cooldownBars, setCooldownBars] = useState<string>(
-    initial?.cooldownBars !== undefined ? String(initial.cooldownBars) : '3',
-  );
-  const [cooldownError, setCooldownError] = useState<string | null>(null);
+  // T153-B（2026-12-13 owner 裁决）：组合级 cooldownBars 已下线 —— 该字段历史上仅存储/校验/展示、
+  // 从未参与组合信号生成或去重（假参数）。编辑器不再渲染、不再提交；冷却去重统一用信号页全局
+  // SIGNAL_COOLDOWN_BARS（展示层合并）。后端仍兼容接收/回显该字段（历史配置不丢），但不生效。
   const [conditions, setConditions] = useState<ComboConditionDraft[]>(() => toDrafts(initial, candidates));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -136,16 +135,8 @@ export default function ComboEditor({ plugins, initial, onSaved, onCancel }: Pro
 
   const save = async () => {
     setError(null);
-    setCooldownError(null);
     if (name.trim() === '') {
       setError('组合名称不能为空');
-      return;
-    }
-    // 冷却根数：空输入保持为空（不静默变 0），保存前按 1~20 整数校验并在字段旁提示
-    const cooldownRaw = cooldownBars.trim();
-    const cooldownValue = Number(cooldownRaw);
-    if (cooldownRaw === '' || !Number.isInteger(cooldownValue) || cooldownValue < 1 || cooldownValue > 20) {
-      setCooldownError('冷却根数必须是 1~20 的整数');
       return;
     }
     if (conditions.length < 2) {
@@ -176,7 +167,7 @@ export default function ComboEditor({ plugins, initial, onSaved, onCancel }: Pro
       const payload = {
         name: name.trim(),
         assetScope,
-        cooldownBars: cooldownValue,
+        // T153-B：不再提交 cooldownBars（后端兼容接收但不生效，见组件顶部注释）
         conditions: conditions.map((item) => ({
           pluginId: item.pluginId,
           enabled: item.enabled,
@@ -236,35 +227,6 @@ export default function ComboEditor({ plugins, initial, onSaved, onCancel }: Pro
             ))}
           </select>
         </label>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <label style={fieldStyle}>
-            冷却根数
-            <input
-              aria-label="冷却根数"
-              type="number"
-              min={1}
-              max={20}
-              value={cooldownBars}
-              aria-invalid={cooldownError ? true : undefined}
-              aria-describedby={cooldownError ? 'combo-cooldown-error' : undefined}
-              onChange={(e) => {
-                setCooldownBars(e.target.value);
-                setCooldownError(null);
-              }}
-              style={{ ...inputStyle, width: 96 }}
-            />
-          </label>
-          {cooldownError && (
-            <span
-              id="combo-cooldown-error"
-              data-testid="combo-cooldown-error"
-              style={{ color: COLORS.danger, fontSize: TYPO.captionSize }}
-            >
-              {cooldownError}
-            </span>
-          )}
-        </div>
       </div>
 
       {scopeNote && (

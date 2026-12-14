@@ -128,7 +128,7 @@ beforeEach(() => {
 });
 
 describe('组合策略列表（PA-08）', () => {
-  it('渲染组合行：名称 / 条件 / 适用品种 / 冷却 / 配置版本', async () => {
+  it('渲染组合行：名称 / 条件 / 适用品种 / 配置版本（冷却列已随 T153-B 下线）', async () => {
     renderWithRouter(<Settings />, { initialEntries: ['/settings?tab=combos'] });
 
     const row = await screen.findByTestId('combo-row-cmb_1');
@@ -136,7 +136,8 @@ describe('组合策略列表（PA-08）', () => {
     expect(within(row).getByText('cmb_1 · v1')).toBeInTheDocument();
     expect(within(row).getByText('RSI 超卖 + MACD 金叉')).toBeInTheDocument();
     expect(within(row).getByText('仅股票')).toBeInTheDocument();
-    expect(within(row).getByText('3 根')).toBeInTheDocument();
+    // T153-B：冷却列已下线，行内不再展示「N 根」
+    expect(within(row).queryByText('3 根')).not.toBeInTheDocument();
     expect(screen.getByTestId('combo-toggle-cmb_1')).toBeChecked();
   });
 
@@ -179,7 +180,8 @@ describe('组合策略编辑（PA-08）', () => {
     expect(url).toBe('/strategy/combos');
     expect(payload.name).toBe('新组合');
     expect(payload.assetScope).toBe('etf');
-    expect(payload.cooldownBars).toBe(3);
+    // T153-B：编辑器不再提交 cooldownBars
+    expect(payload).not.toHaveProperty('cooldownBars');
     // 默认两行条件 = 前两个合法候选（各带 schema 默认参数）
     expect(payload.conditions).toEqual([
       { pluginId: 'rsi_oversold', enabled: true, params: { period: 6, threshold: 30 } },
@@ -260,40 +262,17 @@ describe('组合策略编辑（PA-08）', () => {
     expect(postMock).not.toHaveBeenCalled();
   });
 
-  it('冷却根数：清空后保存 → 字段旁提示且不发请求；填回合法值后正常保存', async () => {
-    postMock.mockResolvedValueOnce(
-      mockResponse({ ...COMBO, id: 'cmb_cooldown', name: '冷却校验', cooldownBars: 5 }),
-    );
-
+  it('T153-B：冷却根数字段已下线 —— 编辑器不渲染、保存 payload 不含 cooldownBars', async () => {
     renderWithRouter(<Settings />, { initialEntries: ['/settings?tab=combos'] });
     await screen.findByTestId('combos-section');
     await userEvent.click(screen.getByTestId('combo-new'));
 
-    await userEvent.type(await screen.findByLabelText('组合名称'), '冷却校验');
-    const cooldown = screen.getByLabelText('冷却根数');
-    expect(cooldown).toHaveValue(3);
-
-    // 清空 ⇒ 保持为空（旧实现会静默变 0），保存被字段级校验拦下
-    await userEvent.clear(cooldown);
-    expect(cooldown).toHaveValue(null);
-    await userEvent.click(screen.getByRole('button', { name: '保存组合' }));
-    expect(await screen.findByTestId('combo-cooldown-error')).toHaveTextContent('冷却根数必须是 1~20 的整数');
-    expect(cooldown).toHaveAttribute('aria-invalid', 'true');
-    expect(postMock).not.toHaveBeenCalled();
-
-    // 超范围 21 ⇒ 仍被拦下
-    await userEvent.type(cooldown, '21');
-    await userEvent.click(screen.getByRole('button', { name: '保存组合' }));
-    expect(await screen.findByTestId('combo-cooldown-error')).toHaveTextContent('1~20');
-    expect(postMock).not.toHaveBeenCalled();
-
-    // 填回 5 ⇒ 提示消失并正常提交数字
-    await userEvent.clear(cooldown);
-    await userEvent.type(cooldown, '5');
+    await userEvent.type(await screen.findByLabelText('组合名称'), '无冷却组合');
+    // 假参数下线：不存在冷却输入，保存请求也不携带该字段（后端兼容接收但不生效）
+    expect(screen.queryByLabelText('冷却根数')).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '保存组合' }));
     await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
-    expect(screen.queryByTestId('combo-cooldown-error')).not.toBeInTheDocument();
-    expect((postMock.mock.calls[0][1] as Record<string, unknown>).cooldownBars).toBe(5);
+    expect(postMock.mock.calls[0][1] as Record<string, unknown>).not.toHaveProperty('cooldownBars');
   });
 });
 

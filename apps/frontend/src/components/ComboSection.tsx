@@ -245,7 +245,6 @@ export default function ComboSection() {
                 <th style={thStyle}>组合</th>
                 <th style={thStyle}>条件</th>
                 <th style={thStyle}>适用品种</th>
-                <th style={thStyle}>冷却</th>
                 <th style={thStyle}>启用</th>
                 <th style={thStyle}>操作</th>
               </tr>
@@ -265,7 +264,6 @@ export default function ComboSection() {
                       .join(' + ')}
                   </td>
                   <td style={tdStyle}>{scopeLabel(combo.assetScope)}</td>
-                  <td style={tdStyle}>{combo.cooldownBars} 根</td>
                   <td style={tdStyle}>
                     <input
                       type="checkbox"
