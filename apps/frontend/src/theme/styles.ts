@@ -55,6 +55,10 @@ export const pageContainerStyle: CSSProperties = {
   margin: '0 auto',
   boxSizing: 'border-box',
   padding: SPACING.pagePadding,
+  // 2026-12-14 owner 指示：进一步收窄「首行内容 → 顶部分隔线」——
+  // 该距离 = `<hr>` 下边距 8px + 本值 8px = 16px（左右/底部仍保持 24px）。
+  // ⚠️ 登录页不在布局壳内（上方没有分隔线），由 Login.tsx 覆写回 pagePadding。
+  paddingTop: SPACING.gapBase,
   // 给移动端底部 TabBar 让位
   paddingBottom: '86px',
 };
@@ -149,10 +153,18 @@ export const cardStyle: CSSProperties = {
   background: COLORS.cardBg,
 };
 
-/** 页面主标题 */
+/**
+ * 页面主标题
+ *
+ * ⚠️ `marginTop: 0` 是**显式收口**：此前未设置该值，`<h1>` 会吃到浏览器默认的
+ *    `margin-block-start: 0.67em`（24px 字号下约 16px）——
+ *    叠加在「顶部 `<hr>` 下边距 + 页面容器上内边距」之上，导致标题与顶部分隔线之间
+ *    出现约 56px 的过大空隙。显式归零后该段距离只由容器 padding 决定。
+ */
 export const titleStyle: CSSProperties = {
   fontSize: TYPO.h1Size,
   fontWeight: TYPO.h1Weight,
+  marginTop: 0,
   marginBottom: SPACING.gapRelaxed,
 };
 
