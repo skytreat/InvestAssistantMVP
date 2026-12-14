@@ -1108,15 +1108,22 @@ V3 **不改插件引擎**（50ms 预算、参数校验、沙箱约束全部沿�
 - `config_version` 只在**判据相关字段出现**时 +1：请求体显式携带 `conditions`（含参数/顺序/启停）、`assetScope` 或 `cooldownBars` 即递增（`comboRepo.updateCombo` 的 `versionBump`，不做深比较）；只改名或启停**不递增**。
 - 信号落库为 `INSERT OR IGNORE`，唯一键 `(user_id, asset_code, plugin_id, trade_date)`（`configStore` 建表）⇒ 同日同组合同标的重跑不覆盖、不产生重复行；修改配置**不回写**历史信号。
 - ⚠️ **截至本次登记（2026-11-09）**：信号行**不保存** `config_version`，也没有配置快照；`user_strategy_signal.snapshot_json` 列存在但**无写入方**（属 T134 快照能力，尚未落地）。因此无法从信号行还原「当时生效的组合参数」，只能依赖 `system_log` 的 `plugin_execute` 明细（含 `configVersion`）与配置表当前值。见计划 V3-B10。
+- **T134 触发快照（2026-12-13 落地，v1）**：`snapshot_json` 由引擎在 `executeAllPlugins` **标的域路径**统一附加后经 `persistSignals`/`persistBatchSignals` 写入（旧行为路径与回放外路径不写，落 NULL）。载荷 `{v:1, bars, params?, configVersion?, combo?}`：
+  - `bars`：触发日及之前最近 60 根日线 `{date, open, high, low, close, volume, amount}`（无前视；走预取缓存零额外 IO，取数失败降级空数组）；
+  - `params`：普通插件本次实际执行参数（剔除运行时注入的 `symbol`）；指标明细不重复存（已在 `metrics_json`）；
+  - `configVersion` + `combo{comboId, conditions[{pluginId, params}]}`：仅组合信号（合成时由 `comboStrategy` 附加条件参数全量与配置版本）；
+  - 体积上限 64K 字符：超限从最旧端逐轮砍半 bars（保最近），仍超限则放弃写入（NULL + WARN 日志），快照永不拖垮落库；
+  - 读取：列表接口剥离 `snapshot_json`（不下发），按需取 `GET /api/signal/:id/snapshot`（归属校验；历史信号返回 `snapshot: null`）。T135「参数」维度分组以 `params`/`combo.conditions` 为数据源（后续任务）。
+  - 实现锚点：`pluginEngine.ts`（`SignalSnapshot`/`buildSnapshotBars`/`runOnce` 附加点）、`comboStrategy.ts`（`loadBars` + `synthesizeSignal`）、`signalService.ts`（`serializeSnapshot`）、`routes/signal.ts`（剥离 + 端点）。测试：`t134-signal-snapshot.test.ts`、`comboStrategy.test.ts`（T134 例）。
 
 **6）参数校验与错误码**
 
-- `cooldownBars`：默认 `3`，必须是 **1~20 整数**。前端 `ComboEditor` 保存前校验；后端 `routes/combo.ts#parseCooldownBars` 与 `comboRepo.assertCooldownBars` 同口径；非法 ⇒ HTTP 400 `PARAM_INVALID`；DDL `CHECK (cooldown_bars >= 1 AND cooldown_bars <= 20)` 兜底。
+- `cooldownBars`：默认 `3`，必须是 **1~20 整数**。前端 `ComboEditor` 保存前校验；后端 `routes/combo.ts#parseCooldownBars` 与 `comboRepo.assertCooldownBars` 同口径；非法 ⇒ HTTP 400 `PARAM_INVALID`；DDL `CHECK (cooldown_bars >= 1 AND cooldown_bars <= 20)` 兜底。**⚠️ T153-B 已决（2026-12-13 owner 裁决 B）**：该字段历史上不参与信号生成/去重（假参数），现已下线——编辑器与列表均不再展示/提交；后端保留兼容接收与列值，不生效。冷却去重统一用信号页全局 `SIGNAL_COOLDOWN_BARS`（展示层合并）。
 - 条件：数组至少 2 个；`pluginId` 不得重复；必须在白名单；`params` 按插件 `paramSchema` 校验并补默认值。**启用条件 < 2 允许保存**，但当日执行会整体失败（`stats.failed++`，不产信号）。
 - `assetScope` 必须属于 6 档；名称非空；`enabled` 只接受布尔值或 `0/1`。
 - 错误码：400 `PARAM_INVALID`；404 `NOT_FOUND`（不存在或已软删）；500 `INTERNAL_ERROR`。
 - 端点：`GET /api/strategy/combos`（`include_disabled`）、`GET /api/strategy/combos/:id`、`POST /api/strategy/combos`、`PUT /api/strategy/combos/:id`、`PUT /api/strategy/combos/:id/toggle`、`DELETE /api/strategy/combos/:id`。
-- ⚠️ **实测偏差**：`cooldownBars` 目前**仅存储、校验、展示**，未参与组合信号生成或去重；信号页冷却使用全局 `SIGNAL_COOLDOWN_BARS`（展示层合并）。见计划 V3-B9 / **T153（V3.10，待决策）**。
+- ⚠️ **实测偏差（已处置）**：`cooldownBars` 曾**仅存储、校验、展示**，未参与组合信号生成或去重。T153 owner 裁决 B（2026-12-13）：编辑器/列表下线该字段，后端保留兼容（见上条）；信号页冷却使用全局 `SIGNAL_COOLDOWN_BARS`（展示层合并）。见计划 V3-B9（关闭）/ T153 ✅。
 
 #### 10.4.2 组合统计与插件统计分列
 
@@ -1382,7 +1389,7 @@ CREATE INDEX IF NOT EXISTS idx_strategy_combo_condition
 **语义说明**：
 
 - `combine_op` 物理上允许 `OR`，但服务层只写 `'AND'`（§10.4.1）；`period` 当前只允许 `daily`。
-- `cooldown_bars` 校验 1~20；当前仅存储/校验/展示，未参与生成或去重（§10.4.1、计划 V3-B9 / T153）。
+- `cooldown_bars` 校验 1~20；T153-B 后前端不再读写该字段（后端兼容保留列值），不参与生成或去重（§10.4.1、计划 V3-B9 关闭 / T153-B）。
 - `config_version` 仅在请求体显式携带 `conditions` / `asset_scope` / `cooldown_bars` 时 +1（不做深比较）；改名与启停不递增。
 - 组合删除为软删（`is_deleted = 1, enabled = 0`）；更新条件时在同一事务内 `DELETE + INSERT` 条件行（仅配置行，不触碰信号历史）。
 - `asset_scope = 'cross_border' | 'exclude_cross_border'` 当前 fail-closed，不产出信号（§10.4.3）。
@@ -1454,7 +1461,7 @@ emotion_status TEXT CHECK (emotion_status IS NULL OR emotion_status IN ('极度�
 |---|---|---|---|
 | `grade` | `TEXT CHECK (grade IS NULL OR grade IN ('strong','medium','weak'))` | T134 | 信号分级（强 / 中 / 弱，每日 Top N 摘要） |
 | `expires_at` | `TEXT` | T134 | 过期时间（过期标灰不删） |
-| `snapshot_json` | `TEXT` | T134 | 触发快照（当时 K 线与指标值） |
+| `snapshot_json` | `TEXT` | T134 | 触发快照 v1（bars+params+组合配置，契约见 §10.4.1；列表不下发，走 `GET /api/signal/:id/snapshot`） |
 | `adopted` | `INTEGER NOT NULL DEFAULT 0 CHECK (adopted IN (0, 1))` | T134 | 采纳标注 |
 | `ignored` | `INTEGER NOT NULL DEFAULT 0 CHECK (ignored IN (0, 1))` | T134 | 忽略标注 |
 | `adopted_at` | `TEXT` | T134 | 采纳时间 |
@@ -1620,3 +1627,4 @@ CREATE TABLE IF NOT EXISTS simulation_profile (
 | 2026-10-30 | V3.9-1 | 新增 §9.9 K 线交易标记契约（T152）：`trades[]`、跨券商合并持仓回放、复权价、窗口/同日多笔/降级；§10.1 性能门槛、§12 验收映射、§13 前端组件同步 |
 | 2026-12-09 | V3.16-1 | 新增 §9.10 模拟回测 API/触发/执行器契约、§11.3 `simulation_profile` DDL；§0.1 修改清单、§12 验收映射、§13 前端路由同步；决策见 ADR-033，业务见 Requirements §5.4 |
 | 2026-12-13 | V3.18-1 | §13.3 导航分组同步：模拟回测随 2026-12-13 三大分组重组（PR #214/T173）由「交易与持仓」组改为「策略研究」组（组内排纸面账户之后）；分组事实源为前端 `_shared.tsx` `NAV_ITEMS`。仅文档表述修正，无契约变更 |
+| 2026-12-13 | V3.18-2 | T153-B 裁决落地（§10.4.1/§11.1：`cooldownBars` 下线，前端不再展示/提交，后端兼容保留不生效，V3-B9 关闭）；T155-①（`GET /api/signal` 新增 `combo_evaluation` 元信息：读 `system_log` 组合求值留痕，不落信号表）；T134 触发快照 v1（§10.4.1：`snapshot_json` 载荷/附加点/上限/读取端点契约，V3-B10 关闭） |
