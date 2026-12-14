@@ -251,16 +251,52 @@ export default function Kline() {
   }, [rawBars]);
 
   /**
+   * 裸 6 位码解析（用户输代码时不会带 sh/sz/bj 前缀）：查 `/symbols/search` 取精确 code6 命中的带前缀代码。
+   * 后端搜索对裸码本就是精确匹配（`symbolDict.ts` 的 code6 分支）⇒ 唯一命中即权威结果，不在前端复制
+   * 市场前缀启发式规则（920xxx 北交所等段落靠规则易错）。查不到唯一命中时原样返回裸码 ——
+   * 后端 `normalizeAssetCode` 还会兜底（字典/启发式），实在不行才 400 报错并由页面展示。
+   */
+  const resolveBareCode = useCallback(async (code6: string): Promise<string> => {
+    try {
+      const res = await api.get('/symbols/search', { params: { q: code6 } });
+      const rows =
+        isOkEnvelope(res.data) && Array.isArray(res.data.data)
+          ? (res.data.data as Array<{ symbol?: unknown; code6?: unknown }>)
+          : [];
+      const exact = rows.filter(
+        (r) =>
+          (typeof r.code6 === 'string' && r.code6 === code6) ||
+          (typeof r.symbol === 'string' && r.symbol.toLowerCase().endsWith(code6)),
+      );
+      const hit = exact.length === 1 ? exact[0].symbol : undefined;
+      if (typeof hit === 'string' && hit) return hit.toLowerCase();
+    } catch {
+      /* 查询失败 → 原样返回，交给后端兜底/报错 */
+    }
+    return code6;
+  }, []);
+
+  /**
    * URL 里的 `?symbol=` 变化（从标的详情 Modal 跳进来）→ 同步到输入框与当前标的
    *
    * ⚠️ 这就是「必修 bug ②」的修复点：旧实现完全不读 query，
    *    导致 `/kline?symbol=sh600519` 仍然显示默认的 sh600000。
+   *    裸码直链（`?symbol=600000`）同样先解析成带前缀代码再同步状态。
    */
   useEffect(() => {
     if (!urlSymbol) return;
-    setSymbolInput(urlSymbol);
-    setSymbol(urlSymbol);
-  }, [urlSymbol]);
+    let cancelled = false;
+    const target = urlSymbol.trim().toLowerCase();
+    void (async () => {
+      const next = /^\d{6}$/.test(target) ? await resolveBareCode(target) : target;
+      if (cancelled) return;
+      setSymbolInput(next);
+      setSymbol(next);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [urlSymbol, resolveBareCode]);
 
   /** 取数：K 线（**含信号指标明细** `metrics_json` —— T73 起随 K 线一并下发）*/
   const load = useCallback(
@@ -507,20 +543,31 @@ export default function Kline() {
     [symbol, fq, days, period, loadSeq, rawBars.length],
   );
 
+  /** 提交竞态防护：裸码解析是异步的，连按两次回车/回车后又点加载时只认最后一次提交 */
+  const applySeqRef = useRef(0);
+
   /**
    * 提交标的代码（加载图表 + 写回 URL）。
    * `raw` 供智能搜索选中时直接传入候选代码 —— 此时 `symbolInput` state 尚未更新，
    * 读它会拿到旧输入（选中的股票还没填进去就被当成旧代码加载）。
+   *
+   * 裸 6 位码（用户不会带 sh/sz/bj 前缀）：先经 {@link resolveBareCode} 解析成带前缀代码再提交，
+   * 保证输入框 / 面包屑 / 自选 / 画线等处的状态与全站口径一致（带前缀）。
+   * 覆盖「回车先于联想防抖完成」「直接点加载按钮」两种绕过自动确认的路径。
    */
   const applySymbol = useCallback(
-    (raw?: string) => {
-      const next = (raw ?? symbolInput).trim().toLowerCase();
-      if (!next) return;
+    async (raw?: string) => {
+      const trimmed = (raw ?? symbolInput).trim().toLowerCase();
+      if (!trimmed) return;
+      const seq = ++applySeqRef.current;
+      const next = /^\d{6}$/.test(trimmed) ? await resolveBareCode(trimmed) : trimmed;
+      if (seq !== applySeqRef.current) return; // 已被更新的提交取代
+      if (next !== trimmed) setSymbolInput(next);
       setSymbol(next);
       // 把标的写回 URL —— 便于分享 / 刷新保持
       setSearchParams({ symbol: next }, { replace: true });
     },
-    [symbolInput, setSearchParams],
+    [symbolInput, resolveBareCode, setSearchParams],
   );
 
   /** 手工画线：保存新标注（落点校验已由 `KlineChart` 在保存前完成）*/
@@ -626,9 +673,9 @@ export default function Kline() {
               id="kline-input-symbol"
               value={symbolInput}
               onChange={setSymbolInput}
-              onSelect={(opt) => applySymbol(opt.symbol)}
+              onSelect={(opt) => void applySymbol(opt.symbol)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') applySymbol();
+                if (e.key === 'Enter') void applySymbol();
               }}
             />
           </div>
@@ -724,7 +771,7 @@ export default function Kline() {
           </label>
         </div>
         <button
-          onClick={() => applySymbol()}
+          onClick={() => void applySymbol()}
           disabled={loading}
           aria-busy={loading}
           style={{

@@ -1091,13 +1091,15 @@ describe('Kline · 行情写窗口降级', () => {
 });
 
 describe('Kline · 代码输入框智能搜索（SymbolAutocomplete）', () => {
-  const SEARCH_ROWS: Record<string, Array<{ symbol: string; name: string }>> = {
+  const SEARCH_ROWS: Record<string, Array<{ symbol: string; name: string; code6?: string }>> = {
     浦发: [
       { symbol: 'sh600000', name: '浦发银行' },
       { symbol: 'sh600001', name: '浦发二号' },
     ],
     茅台: [{ symbol: 'sh600519', name: '贵州茅台' }],
     sh600519: [{ symbol: 'sh600519', name: '贵州茅台' }],
+    // 裸 6 位码精确命中（后端 searchSymbolDict 的 code6 分支）
+    '600000': [{ symbol: 'sh600000', name: '浦发银行', code6: '600000' }],
   };
 
   function mockSearchAndKline() {
@@ -1151,6 +1153,35 @@ describe('Kline · 代码输入框智能搜索（SymbolAutocomplete）', () => {
       expect(klineCalls().some((c) => c.url.startsWith('/quote/sh600519/kline'))).toBe(true);
     });
     await waitFor(() => expect(input).toHaveValue('sh600519'));
+  });
+
+  it('输裸 6 位码（无 sh/sz/bj 前缀）立即回车 → 解析成带前缀代码并加载，输入框回填带前缀代码', async () => {
+    mockSearchAndKline();
+    const user = userEvent.setup();
+    const { default: Kline } = await import('../../src/pages/Kline');
+    renderWithRouter(<Kline />, { initialEntries: ['/kline'] });
+    await waitFor(() => expect(screen.getByTestId('kline-chart-stub')).toBeInTheDocument());
+
+    const input = screen.getByLabelText('代码：');
+    await user.clear(input);
+    await user.type(input, '600000');
+    // 立刻回车（赶在联想防抖/自动确认之前）→ 提交路径自己解析裸码
+    await user.keyboard('{Enter}');
+    await waitFor(() => {
+      expect(klineCalls().some((c) => c.url.startsWith('/quote/sh600000/kline'))).toBe(true);
+    });
+    await waitFor(() => expect(input).toHaveValue('sh600000'));
+  });
+
+  it('裸码直链 ?symbol=600000 → 解析成带前缀代码并按带前缀代码加载', async () => {
+    mockSearchAndKline();
+    const { default: Kline } = await import('../../src/pages/Kline');
+    renderWithRouter(<Kline />, { initialEntries: ['/kline?symbol=600000'] });
+
+    await waitFor(() => expect(screen.getByLabelText('代码：')).toHaveValue('sh600000'));
+    await waitFor(() => {
+      expect(klineCalls().some((c) => c.url.startsWith('/quote/sh600000/kline'))).toBe(true);
+    });
   });
 
   it('手输完整代码按回车（无候选命中）→ 直接加载该代码', async () => {

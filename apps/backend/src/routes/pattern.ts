@@ -12,8 +12,10 @@
  *    形态另开端点避免扩大冲突面（设计文档 §7 / §13.1 #6）。
  */
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { ConfigStore } from '../config/configStore.js';
 import { queryDuckDB } from '../db/duckdb.js';
 import { ok, fail } from '../lib/envelope.js';
+import { buildCode6Dict, normalizeAssetCode } from '../services/assetCode.js';
 import type { JwtPayload } from '../services/auth.js';
 import { detectDoubleTopBottom, detectHeadShoulders } from '../services/patterns/index.js';
 
@@ -95,7 +97,13 @@ export async function registerPatternRoutes(app: FastifyInstance) {
       return reply.code(401).send(fail(401, 'UNAUTHORIZED', '缺少 Authorization: Bearer <jwt>'));
     }
 
-    const { symbol } = request.params as { symbol: string };
+    const { symbol: rawSymbol } = request.params as { symbol: string };
+    // 裸 6 位码（无 sh/sz/bj 前缀）补前缀，与 kline 路由同口径（见 routes/kline.ts）
+    const symbol =
+      normalizeAssetCode(
+        rawSymbol,
+        /^\d{6}$/.test(rawSymbol.trim()) ? buildCode6Dict(ConfigStore.getInstance().db) : undefined,
+      ) ?? rawSymbol;
     if (!/^(sh|sz|bj)\d{6}$/.test(symbol)) {
       return reply.code(400).send(fail(400, 'SYMBOL_NOT_FOUND', 'symbol 格式应为 sh600000 / sz000001'));
     }

@@ -141,6 +141,36 @@ describe('T53 · fq 四值白名单', () => {
     const body = JSON.parse(res.body) as { error: string };
     expect(body.error).toBe('SYMBOL_NOT_FOUND');
   });
+
+  // 用户输入代码时不会带 sh/sz/bj 前缀：裸 6 位码须补前缀后照常出图（字典权威/启发式兜底，
+  // 与交易录入 normalizeAssetCode 同口径）；未知段（如 14xxxx）不猜 → 仍 400。
+  it.each([
+    { bare: '600000', expected: 'sh600000' },
+    { bare: '300750', expected: 'sz300750' },
+    { bare: '920001', expected: 'bj920001' },
+    { bare: '510300', expected: 'sh510300' },
+  ])('裸码 $bare → 补前缀为 $expected 后 200（响应 symbol 为补前缀后的值）', async ({ bare, expected }) => {
+    const res = await bundle.app.inject({
+      method: 'GET',
+      url: `/api/quote/${bare}/kline?fq=qfq`,
+      headers: headers(),
+    });
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.body) as { data: { symbol: string; klines: unknown[] } };
+    expect(body.data.symbol).toBe(expected);
+    expect(body.data.klines.length).toBe(BAR_COUNT);
+  });
+
+  it('未知段裸码 140001 → 不猜测补前缀，仍 400 SYMBOL_NOT_FOUND', async () => {
+    const res = await bundle.app.inject({
+      method: 'GET',
+      url: '/api/quote/140001/kline?fq=qfq',
+      headers: headers(),
+    });
+    expect(res.statusCode).toBe(400);
+    const body = JSON.parse(res.body) as { error: string };
+    expect(body.error).toBe('SYMBOL_NOT_FOUND');
+  });
 });
 
 describe('T53 · ETF 路由', () => {
