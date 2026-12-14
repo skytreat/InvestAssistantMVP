@@ -102,6 +102,12 @@ const DEFAULT_FQ: Fq = 'qfq';
  *
  * 其余 class（index / unknown / block / bstock）在两个视图族里都没有数据，
  * 落到 stock 组只是保持既有行为（返回空 klines）。
+ *
+ * T70（2026-12-14 收口）：index / block / bstock 改走 `raw_kline_daily` 基表——
+ * 数据本就在基表（迷你库实测 index 13/16、block 23/23 有日线；生产 `sh000001`
+ * 即交易日历基准），此前只是路由缺失导致静默空图。指数/板块点位无分红拆股
+ * 复权概念，四 fq 口径恒等价于不复权（raw 值即点位），无需取整裁决。
+ * `unknown` 仍回落 stock 组（查不到分类时保持既有空结果行为）。
  */
 const FQ_VIEWS_BY_CLASS: Record<string, Record<Fq, string>> = {
   stock: {
@@ -114,6 +120,25 @@ const FQ_VIEWS_BY_CLASS: Record<string, Record<Fq, string>> = {
     qfq: 'v_etf_qfq',
     bfq: 'v_etf_bfq',
     hfq: 'v_etf_hfq',
+    raw: 'raw_kline_daily',
+  },
+  // T70：指数/板块/北交所宽基类——无复权视图，四值同走基表（见上注）
+  index: {
+    qfq: 'raw_kline_daily',
+    bfq: 'raw_kline_daily',
+    hfq: 'raw_kline_daily',
+    raw: 'raw_kline_daily',
+  },
+  block: {
+    qfq: 'raw_kline_daily',
+    bfq: 'raw_kline_daily',
+    hfq: 'raw_kline_daily',
+    raw: 'raw_kline_daily',
+  },
+  bstock: {
+    qfq: 'raw_kline_daily',
+    bfq: 'raw_kline_daily',
+    hfq: 'raw_kline_daily',
     raw: 'raw_kline_daily',
   },
 };
@@ -259,8 +284,17 @@ export async function registerKlineRoutes(app: FastifyInstance) {
        * ⚠️ `raw_kline_daily` 没有这些列；`v_*_hfq` 没有 `qfq_factor`，
        *    故不能无条件 `SELECT qfq_factor`。
        */
+      // T70 守卫：基表（raw_kline_daily）没有因子列，选了它就绝不拼因子表达式
+      // （否则 index 类在 fq=qfq/hfq 时查询直接 500）。adj_factor 缺省 ⇒
+      // attachAdjustedPrices 按 adj_price = price 处理（指数不可交易，trades 恒空，无影响）。
       const factorExpr =
-        fq === 'qfq' ? ', qfq_factor AS adj_factor' : fq === 'hfq' ? ', hfq_factor AS adj_factor' : '';
+        view === 'raw_kline_daily'
+          ? ''
+          : fq === 'qfq'
+            ? ', qfq_factor AS adj_factor'
+            : fq === 'hfq'
+              ? ', hfq_factor AS adj_factor'
+              : '';
       const rows = await queryDuckDB<KlineRow>(
         `SELECT date, open, high, low, close, volume, amount${factorExpr}
          FROM ${view}
