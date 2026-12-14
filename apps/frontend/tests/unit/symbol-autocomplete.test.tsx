@@ -21,8 +21,18 @@ vi.mock('../../src/api/client', () => ({
 }));
 
 /** 受控 harness（组件 value/onChange 必须接外部 state）*/
-function Harness({ onValue }: { onValue?: (v: string) => void }) {
-  const [val, setVal] = useState('');
+function Harness({
+  onValue,
+  onSelect,
+  onKeyDown,
+  initial = '',
+}: {
+  onValue?: (v: string) => void;
+  onSelect?: (opt: { symbol: string; name: string }) => void;
+  onKeyDown?: (e: React.KeyboardEvent) => void;
+  initial?: string;
+}) {
+  const [val, setVal] = useState(initial);
   return (
     <SymbolAutocomplete
       value={val}
@@ -31,6 +41,8 @@ function Harness({ onValue }: { onValue?: (v: string) => void }) {
         onValue?.(v);
       }}
       id="sym-input"
+      onSelect={onSelect}
+      onKeyDown={onKeyDown}
     />
   );
 }
@@ -113,6 +125,30 @@ describe('T142 · 唯一命中自动确认 + 确认态提示', () => {
     expect(seen[seen.length - 1]).toBe('sh600519');
   });
 
+  it('fetch 在途期间继续键入 → 旧结果不得自动确认覆盖新输入', async () => {
+    // 手动控制 fetch 何时返回，让竞态窗口确定性成立（不依赖毫秒级时序）
+    let resolveFetch: (v: unknown) => void = () => undefined;
+    const pendingFetch = new Promise((r) => {
+      resolveFetch = r as (v: unknown) => void;
+    });
+    getMock.mockImplementation(async (_url: string, cfg?: { params?: Record<string, unknown> }) => {
+      const q = String(cfg?.params?.q ?? '');
+      if (q === '茅台') return pendingFetch;
+      return mockResponse([]);
+    });
+    renderWithRouter(<Harness />);
+    const user = userEvent.setup();
+    await user.type(input(), '茅台');
+    // 等防抖后 fetch 已发起且在途（pending 未 resolve）
+    await waitFor(() => expect(getMock).toHaveBeenCalled());
+    await user.type(input(), 'x');
+    // 此时才让旧 fetch 回来：修复前 seq 未推进，唯一命中自动确认会把输入覆盖回 sh600519
+    resolveFetch(mockResponse([{ symbol: 'sh600519', name: '贵州茅台' }]));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(input().value).toBe('茅台x');
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
   it('重新编辑 → 确认态清除', async () => {
     getMock.mockResolvedValue(mockResponse([{ symbol: 'sh600519', name: '贵州茅台' }] as never));
     renderWithRouter(<Harness />);
@@ -122,6 +158,79 @@ describe('T142 · 唯一命中自动确认 + 确认态提示', () => {
     expect(screen.getByRole('status')).toBeInTheDocument();
     await user.type(input(), 'x');
     expect(screen.queryByRole('status')).toBeNull();
+  });
+});
+
+describe('K 线页复用 · onSelect / onKeyDown / 初始值不搜索', () => {
+  it('初始值（程序化写入）不触发搜索 —— 不发请求、不弹下拉', async () => {
+    getMock.mockResolvedValue(mockResponse([{ symbol: 'sh600519', name: '贵州茅台' }]) as never);
+    renderWithRouter(<Harness initial="sh600519" />);
+    // 防抖窗口早已过，仍不应有任何搜索请求
+    await new Promise((r) => setTimeout(r, 300));
+    expect(getMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('唯一命中自动确认 → onSelect 收到该候选（K 线页「搜到即加载」靠这个）', async () => {
+    getMock.mockResolvedValue(
+      mockResponse([{ symbol: 'sh600519', name: '贵州茅台', asset_class: 'risk' }]) as never,
+    );
+    const selected: Array<{ symbol: string; name: string }> = [];
+    renderWithRouter(<Harness onSelect={(o) => selected.push(o)} />);
+    const user = userEvent.setup();
+    await user.type(input(), '茅台');
+    await waitFor(() => expect(input().value).toBe('sh600519'));
+    await waitFor(() => expect(selected.length).toBeGreaterThan(0));
+    expect(selected[0].symbol).toBe('sh600519');
+    expect(selected[0].name).toBe('贵州茅台');
+  });
+
+  it('点击候选 → onSelect 收到该候选', async () => {
+    getMock.mockResolvedValue(
+      mockResponse([
+        { symbol: 'sh600000', name: '浦发银行' },
+        { symbol: 'sh600519', name: '贵州茅台' },
+      ]) as never,
+    );
+    const selected: Array<{ symbol: string; name: string }> = [];
+    renderWithRouter(<Harness onSelect={(o) => selected.push(o)} />);
+    const user = userEvent.setup();
+    await user.type(input(), '60');
+    const listbox = await screen.findByRole('listbox');
+    await user.click(within(listbox).getByRole('option', { name: /sh600519/ }));
+    await waitFor(() => expect(input().value).toBe('sh600519'));
+    expect(selected.map((o) => o.symbol)).toContain('sh600519');
+  });
+
+  it('无高亮时 Enter → 转交 onKeyDown（不触发 onSelect）；有高亮时 Enter 选中且不转交', async () => {
+    getMock.mockResolvedValue(
+      mockResponse([
+        { symbol: 'sh600000', name: '浦发银行' },
+        { symbol: 'sh600519', name: '贵州茅台' },
+      ]) as never,
+    );
+    const selected: Array<{ symbol: string }> = [];
+    let enterForwarded = 0;
+    renderWithRouter(
+      <Harness
+        onSelect={(o) => selected.push(o)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') enterForwarded++;
+        }}
+      />,
+    );
+    const user = userEvent.setup();
+    await user.type(input(), '60');
+    await screen.findByRole('listbox');
+    // 无高亮（还没按 ↑↓）→ Enter 转交父组件（如 K 线页手输回车加载）
+    await user.keyboard('{Enter}');
+    expect(enterForwarded).toBe(1);
+    expect(selected).toHaveLength(0);
+    // 高亮第一项后 Enter → 组件消费（选中），不再转交
+    await user.keyboard('{ArrowDown}{Enter}');
+    await waitFor(() => expect(input().value).toBe('sh600000'));
+    expect(enterForwarded).toBe(1);
+    expect(selected.map((o) => o.symbol)).toContain('sh600000');
   });
 });
 

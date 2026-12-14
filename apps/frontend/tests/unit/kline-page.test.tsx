@@ -1089,3 +1089,170 @@ describe('Kline · 行情写窗口降级', () => {
     expect(screen.queryByTestId('kline-error')).not.toBeInTheDocument();
   });
 });
+
+describe('Kline · 代码输入框智能搜索（SymbolAutocomplete）', () => {
+  const SEARCH_ROWS: Record<string, Array<{ symbol: string; name: string; code6?: string }>> = {
+    浦发: [
+      { symbol: 'sh600000', name: '浦发银行' },
+      { symbol: 'sh600001', name: '浦发二号' },
+    ],
+    茅台: [{ symbol: 'sh600519', name: '贵州茅台' }],
+    sh600519: [{ symbol: 'sh600519', name: '贵州茅台' }],
+    // 裸 6 位码精确命中（后端 searchSymbolDict 的 code6 分支）
+    '600000': [{ symbol: 'sh600000', name: '浦发银行', code6: '600000' }],
+  };
+
+  function mockSearchAndKline() {
+    getMock.mockImplementation(async (url: string, cfg?: { params?: Record<string, unknown> }) => {
+      const u = String(url);
+      if (u.includes('/symbols/search')) {
+        const q = String(cfg?.params?.q ?? '');
+        // 标题区名称查询走精确代码）——与联想共用同一 mock 对象即可
+        return mockResponse(SEARCH_ROWS[q] ?? []);
+      }
+      if (u.includes('/kline')) {
+        return mockResponse(klinePayload(makeBars(30)));
+      }
+      return mockResponse([]);
+    });
+  }
+
+  it('输中文名联想出候选（含名称），点击候选即加载该标的 K 线', async () => {
+    mockSearchAndKline();
+    const user = userEvent.setup();
+    const { default: Kline } = await import('../../src/pages/Kline');
+    renderWithRouter(<Kline />, { initialEntries: ['/kline?symbol=sh600519'] });
+    await waitFor(() => expect(screen.getByTestId('kline-chart-stub')).toBeInTheDocument());
+    // URL 同步来的初始值不该自己弹联想下拉
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+
+    const input = screen.getByLabelText('代码：');
+    await user.clear(input);
+    await user.type(input, '浦发');
+    const listbox = await screen.findByRole('listbox');
+    expect(within(listbox).getByRole('option', { name: /sh600000/ })).toHaveTextContent('浦发银行');
+
+    await user.click(within(listbox).getByRole('option', { name: /sh600000/ }));
+    await waitFor(() => {
+      expect(klineCalls().some((c) => c.url.startsWith('/quote/sh600000/kline'))).toBe(true);
+    });
+    await waitFor(() => expect(input).toHaveValue('sh600000'));
+  });
+
+  it('唯一命中（输中文名只匹配一只）→ 自动填入完整代码并直接加载', async () => {
+    mockSearchAndKline();
+    const user = userEvent.setup();
+    const { default: Kline } = await import('../../src/pages/Kline');
+    renderWithRouter(<Kline />, { initialEntries: ['/kline'] });
+    await waitFor(() => expect(screen.getByTestId('kline-chart-stub')).toBeInTheDocument());
+
+    const input = screen.getByLabelText('代码：');
+    await user.clear(input);
+    await user.type(input, '茅台');
+    await waitFor(() => {
+      expect(klineCalls().some((c) => c.url.startsWith('/quote/sh600519/kline'))).toBe(true);
+    });
+    await waitFor(() => expect(input).toHaveValue('sh600519'));
+  });
+
+  it('输裸 6 位码（无 sh/sz/bj 前缀）立即回车 → 解析成带前缀代码并加载，输入框回填带前缀代码', async () => {
+    mockSearchAndKline();
+    const user = userEvent.setup();
+    const { default: Kline } = await import('../../src/pages/Kline');
+    renderWithRouter(<Kline />, { initialEntries: ['/kline'] });
+    await waitFor(() => expect(screen.getByTestId('kline-chart-stub')).toBeInTheDocument());
+
+    const input = screen.getByLabelText('代码：');
+    await user.clear(input);
+    await user.type(input, '600000');
+    // 立刻回车（赶在联想防抖/自动确认之前）→ 提交路径自己解析裸码
+    await user.keyboard('{Enter}');
+    await waitFor(() => {
+      expect(klineCalls().some((c) => c.url.startsWith('/quote/sh600000/kline'))).toBe(true);
+    });
+    await waitFor(() => expect(input).toHaveValue('sh600000'));
+  });
+
+  it('裸码直链 ?symbol=600000 → 解析成带前缀代码并按带前缀代码加载', async () => {
+    mockSearchAndKline();
+    const { default: Kline } = await import('../../src/pages/Kline');
+    renderWithRouter(<Kline />, { initialEntries: ['/kline?symbol=600000'] });
+
+    await waitFor(() => expect(screen.getByLabelText('代码：')).toHaveValue('sh600000'));
+    await waitFor(() => {
+      expect(klineCalls().some((c) => c.url.startsWith('/quote/sh600000/kline'))).toBe(true);
+    });
+  });
+
+  it('裸码解析在途时用户改输入 → 过期解析结果不得覆盖新输入（统一意图序号守卫）', async () => {
+    // q=600000 的解析故意慢 500ms；其余搜索即时返回
+    getMock.mockImplementation(async (url: string, cfg?: { params?: Record<string, unknown> }) => {
+      const u = String(url);
+      if (u.includes('/symbols/search')) {
+        const q = String(cfg?.params?.q ?? '');
+        if (q === '600000') {
+          return new Promise((resolve) =>
+            setTimeout(() => resolve(mockResponse(SEARCH_ROWS['600000'])), 500),
+          );
+        }
+        return mockResponse(SEARCH_ROWS[q] ?? []);
+      }
+      if (u.includes('/kline')) {
+        return mockResponse(klinePayload(makeBars(30)));
+      }
+      return mockResponse([]);
+    });
+    const user = userEvent.setup();
+    const { default: Kline } = await import('../../src/pages/Kline');
+    renderWithRouter(<Kline />, { initialEntries: ['/kline'] });
+    await waitFor(() => expect(screen.getByTestId('kline-chart-stub')).toBeInTheDocument());
+
+    const input = screen.getByLabelText('代码：');
+    await user.clear(input);
+    await user.type(input, '600000');
+    await user.keyboard('{Enter}'); // applySymbol 开始慢解析（500ms 后返回 sh600000）
+    // 解析在途时改输另一个代码 —— 键入推进意图序号，旧解析回来必须被丢弃
+    await user.clear(input);
+    await user.type(input, '300750');
+    await new Promise((r) => setTimeout(r, 800));
+
+    // 修复前：旧解析完成会 setSymbolInput('sh600000') 覆盖刚输入的 300750
+    expect(input).toHaveValue('300750');
+  });
+
+  it('手输格式不合法的代码回车 → 本地提示格式错误、不发 K 线请求、当前图表保留', async () => {
+    mockSearchAndKline();
+    const user = userEvent.setup();
+    const { default: Kline } = await import('../../src/pages/Kline');
+    renderWithRouter(<Kline />, { initialEntries: ['/kline'] });
+    await waitFor(() => expect(screen.getByTestId('kline-chart-stub')).toBeInTheDocument());
+    expect(screen.getByTestId('kline-chart-stub')).toHaveAttribute('data-bars', '30');
+
+    const input = screen.getByLabelText('代码：');
+    await user.clear(input);
+    await user.type(input, 'abc123');
+    await user.keyboard('{Enter}');
+
+    // 格式校验在前端拦截：控制行红字提示，且没有发出任何 /quote/abc123/kline 请求
+    expect(await screen.findByTestId('kline-error')).toHaveTextContent('代码格式不正确');
+    expect(klineCalls().some((c) => c.url.includes('abc123'))).toBe(false);
+    // 当前图表不被输错的代码冲掉（此前路径会切标的并在加载失败时清空 bars）
+    expect(screen.getByTestId('kline-chart-stub')).toHaveAttribute('data-bars', '30');
+  });
+
+  it('手输完整代码按回车（无候选命中）→ 直接加载该代码', async () => {
+    mockSearchAndKline();
+    const user = userEvent.setup();
+    const { default: Kline } = await import('../../src/pages/Kline');
+    renderWithRouter(<Kline />, { initialEntries: ['/kline'] });
+    await waitFor(() => expect(screen.getByTestId('kline-chart-stub')).toBeInTheDocument());
+
+    const input = screen.getByLabelText('代码：');
+    await user.clear(input);
+    await user.type(input, 'sz000001');
+    await user.keyboard('{Enter}');
+    await waitFor(() => {
+      expect(klineCalls().some((c) => c.url.startsWith('/quote/sz000001/kline'))).toBe(true);
+    });
+  });
+});

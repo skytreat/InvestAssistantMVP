@@ -10,6 +10,7 @@ import {
   MACD_DEFAULT_SIGNAL_PERIOD,
 } from '@invest/core';
 import { ConfigStore } from '../config/configStore.js';
+import { buildCode6Dict, normalizeAssetCode } from '../services/assetCode.js';
 import type { JwtPayload } from '../services/auth.js';
 import { ok, fail } from '../lib/envelope.js';
 import { writeSystemLog } from '../services/logger.js';
@@ -176,7 +177,15 @@ function parseBoundedInt(raw: unknown, min: number, max: number): number | null 
 
 export async function registerKlineRoutes(app: FastifyInstance) {
   app.get('/api/quote/:symbol/kline', async (request, reply) => {
-    const { symbol } = request.params as { symbol: string };
+    const { symbol: rawSymbol } = request.params as { symbol: string };
+    // 裸 6 位码（用户不会带 sh/sz/bj 前缀，如直接输 600000）→ 与交易录入同口径补前缀：
+    // 字典（symbol_dict code6）权威优先、启发式兜底（920xxx=北交所等，见 assetCode.ts）。
+    // 带前缀仅小写化；字典歧义/未知段保留裸码 → 下方正则照常 400，绝不猜。
+    const symbol =
+      normalizeAssetCode(
+        rawSymbol,
+        /^\d{6}$/.test(rawSymbol.trim()) ? buildCode6Dict(ConfigStore.getInstance().db) : undefined,
+      ) ?? rawSymbol;
 
     /**
      * 🔴 **fail closed**：`user_id` 只从 JWT 取（`request.user.sub`），
@@ -200,7 +209,7 @@ export async function registerKlineRoutes(app: FastifyInstance) {
     };
     const { days = 120, fq = DEFAULT_FQ } = query;
 
-    // symbol 基本校验
+    // symbol 基本校验（裸 6 位码已在上方 normalizeAssetCode 补前缀，故此处只见带前缀形态）
     // ⚠️ **必须接受 `bj` 前缀**（2026-10-20 实测）：
     //   真实行情库的 symbol 前缀有**三种** —— `sh` 5958 只 / `sz` 5876 只 / **`bj` 615 只（北交所）**。
     //   旧正则 `/^(sh|sz)\d{6}$/` 把全部 615 只北交所标的挡在门外 ⇒ **K 线页对北交所完全不可用**（400）。

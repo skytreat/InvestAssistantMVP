@@ -6,6 +6,7 @@ import { extractErrorMessageOrErrorMessage } from '../api/errors';
 import { COLORS, RADIUS, SPACING, TYPO } from '../theme/tokens';
 import { titleStyle } from '../theme/styles';
 import Spinner from '../components/Spinner';
+import SymbolAutocomplete from '../components/SymbolAutocomplete';
 import Breadcrumbs from '../components/Breadcrumbs';
 import KlineParamPanel from '../components/KlineParamPanel';
 import WatchButton from '../components/WatchButton';
@@ -50,6 +51,9 @@ import type { PatternApiItem } from '../indicators/klinePatterns';
  * 1. **取数**：`GET /api/quote/:symbol/kline?days=&fq=`（🔴 真实路由，见下方「两个必修 bug」）
  * 2. **算指标**（前端）：`buildChartBars` 把 MA/MACD/RSI/KDJ 算好并灌进每根 K 线
  * 3. **画图**：`KlineChart` 组件（`React.lazy` 按需加载，klinecharts 独立 chunk）
+ * 4. **代码智能搜索**：代码输入框走 `SymbolAutocomplete`（与交易录入页同源的联想组件）——
+ *    输代码 / 中文名 / 拼音均可搜（`GET /api/symbols/search`），选中（点击 / ↑↓+Enter /
+ *    唯一命中自动确认）即加载，手输完整代码按回车或点「加载」亦可
  *
  * ## 🔴 T71：指标参数实时生效（零网络请求）
  *
@@ -197,7 +201,6 @@ export default function Kline() {
 
   const [symbolInput, setSymbolInput] = useState(urlSymbol || DEFAULT_SYMBOL);
   const [symbol, setSymbol] = useState(urlSymbol || DEFAULT_SYMBOL);
-  const [symbolSuggestions, setSymbolSuggestions] = useState<Array<{ symbol: string; name: string }>>([]);
   /** 当前标的的**名称**（来自现有标的元数据接口 `GET /api/symbols/search`，不新增数据源）*/
   const [symbolName, setSymbolName] = useState<string | null>(null);
   const [fq, setFq] = useState<'qfq' | 'hfq' | 'bfq'>('qfq');
@@ -248,40 +251,63 @@ export default function Kline() {
   }, [rawBars]);
 
   /**
+   * 「标的意图」序号 —— 裸码解析的两条异步落点路径（URL 同步 effect / `applySymbol` 提交）
+   * 与用户每次键入都推进它；异步回调回来时序号已变即放弃写状态。
+   * 此前两条路径各有守卫（effect 的 `cancelled`、提交的 `applySeqRef`）但互不感知：
+   * 解析在途时用户键入新代码或点新链接，旧结果回来仍会经 `setSymbolInput/setSymbol` 覆盖最新状态
+   * （提交路径甚至会把 URL 写回旧代码）。统一到同一序号后三方互斥。
+   */
+  const symbolIntentSeqRef = useRef(0);
+
+  /**
+   * 裸 6 位码解析（用户输代码时不会带 sh/sz/bj 前缀）：查 `/symbols/search` 取精确 code6 命中的带前缀代码。
+   * 后端搜索对裸码本就是精确匹配（`symbolDict.ts` 的 code6 分支）⇒ 唯一命中即权威结果，不在前端复制
+   * 市场前缀启发式规则（920xxx 北交所等段落靠规则易错）。查不到唯一命中时原样返回裸码 ——
+   * 后端 `normalizeAssetCode` 还会兜底（字典/启发式），实在不行才 400 报错并由页面展示。
+   */
+  const resolveBareCode = useCallback(async (code6: string): Promise<string> => {
+    try {
+      const res = await api.get('/symbols/search', { params: { q: code6 } });
+      const rows =
+        isOkEnvelope(res.data) && Array.isArray(res.data.data)
+          ? (res.data.data as Array<{ symbol?: unknown; code6?: unknown }>)
+          : [];
+      const exact = rows.filter(
+        (r) =>
+          (typeof r.code6 === 'string' && r.code6 === code6) ||
+          (typeof r.symbol === 'string' && r.symbol.toLowerCase().endsWith(code6)),
+      );
+      const hit = exact.length === 1 ? exact[0].symbol : undefined;
+      if (typeof hit === 'string' && hit) return hit.toLowerCase();
+    } catch {
+      /* 查询失败 → 原样返回，交给后端兜底/报错 */
+    }
+    return code6;
+  }, []);
+
+  /**
    * URL 里的 `?symbol=` 变化（从标的详情 Modal 跳进来）→ 同步到输入框与当前标的
    *
    * ⚠️ 这就是「必修 bug ②」的修复点：旧实现完全不读 query，
    *    导致 `/kline?symbol=sh600519` 仍然显示默认的 sh600000。
+   *    裸码直链（`?symbol=600000`）同样先解析成带前缀代码再同步状态。
    */
   useEffect(() => {
     if (!urlSymbol) return;
-    setSymbolInput(urlSymbol);
-    setSymbol(urlSymbol);
-  }, [urlSymbol]);
-
-  // 代码输入框 autocomplete：输入变化时查询 /symbols/search
-  // ⚠️ 首次 mount 不触发（symbolInput 有默认值 sh600000，但用户并未输入）
-  const hasTypedRef = useRef(false);
-  useEffect(() => {
-    const kw = symbolInput.trim();
-    if (kw.length === 0 || !hasTypedRef.current) {
-      setSymbolSuggestions([]);
-      return;
-    }
-    const timer = setTimeout(async () => {
-      try {
-        const res = await api.get('/symbols/search', { params: { q: kw } });
-        if (isOkEnvelope(res.data) && Array.isArray(res.data.data)) {
-          setSymbolSuggestions(res.data.data as Array<{ symbol: string; name: string }>);
-        } else {
-          setSymbolSuggestions([]);
-        }
-      } catch {
-        setSymbolSuggestions([]);
-      }
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [symbolInput]);
+    let cancelled = false;
+    // 与 applySymbol / 键入共用意图序号：URL 同步本身也是一次新意图，作废在途的旧提交解析
+    const seq = ++symbolIntentSeqRef.current;
+    const target = urlSymbol.trim().toLowerCase();
+    void (async () => {
+      const next = /^\d{6}$/.test(target) ? await resolveBareCode(target) : target;
+      if (cancelled || seq !== symbolIntentSeqRef.current) return;
+      setSymbolInput(next);
+      setSymbol(next);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [urlSymbol, resolveBareCode]);
 
   /** 取数：K 线（**含信号指标明细** `metrics_json` —— T73 起随 K 线一并下发）*/
   const load = useCallback(
@@ -528,14 +554,38 @@ export default function Kline() {
     [symbol, fq, days, period, loadSeq, rawBars.length],
   );
 
-  /** 提交输入框里的代码 */
-  const applySymbol = useCallback(() => {
-    const next = symbolInput.trim().toLowerCase();
-    if (!next) return;
-    setSymbol(next);
-    // 把标的写回 URL —— 便于分享 / 刷新保持
-    setSearchParams({ symbol: next }, { replace: true });
-  }, [symbolInput, setSearchParams]);
+  /**
+   * 提交标的代码（加载图表 + 写回 URL）。
+   * `raw` 供智能搜索选中时直接传入候选代码 —— 此时 `symbolInput` state 尚未更新，
+   * 读它会拿到旧输入（选中的股票还没填进去就被当成旧代码加载）。
+   *
+   * 裸 6 位码（用户不会带 sh/sz/bj 前缀）：先经 {@link resolveBareCode} 解析成带前缀代码再提交，
+   * 保证输入框 / 面包屑 / 自选 / 画线等处的状态与全站口径一致（带前缀）。
+   * 覆盖「回车先于联想防抖完成」「直接点加载按钮」两种绕过自动确认的路径。
+   */
+  const applySymbol = useCallback(
+    async (raw?: string) => {
+      const trimmed = (raw ?? symbolInput).trim().toLowerCase();
+      if (!trimmed) return;
+      const seq = ++symbolIntentSeqRef.current;
+      const next = /^\d{6}$/.test(trimmed) ? await resolveBareCode(trimmed) : trimmed;
+      // 已有更新的意图（再次提交 / 键入新代码 / 点新链接）取代本次 ⇒ 放弃写状态与 URL
+      if (seq !== symbolIntentSeqRef.current) return;
+      // 格式校验（与后端路由正则同口径）：不合法不发请求、不切标的 —— 当前图表原样保留，只在控制行提示。
+      // （此前直接提交 → 后端 400 且 load 失败路径清空 bars，好图表被一条输错的代码冲掉）
+      if (!/^(sh|sz|bj)\d{6}$/.test(next)) {
+        setErr(
+          `代码格式不正确：请输入 6 位裸码（如 600000）或带市场前缀的代码（如 sh600000 / sz000001 / bj920001）`,
+        );
+        return;
+      }
+      if (next !== trimmed) setSymbolInput(next);
+      setSymbol(next);
+      // 把标的写回 URL —— 便于分享 / 刷新保持
+      setSearchParams({ symbol: next }, { replace: true });
+    },
+    [symbolInput, resolveBareCode, setSearchParams],
+  );
 
   /** 手工画线：保存新标注（落点校验已由 `KlineChart` 在保存前完成）*/
   const handleCreateOverlay = useCallback(async (draft: OverlayDraft): Promise<OverlaySaveResult> => {
@@ -627,35 +677,30 @@ export default function Kline() {
         {/*
           T63：`<label htmlFor>` + 控件 `id` 的「兄弟」结构（便于读屏与自动化按标签定位）。
         */}
-        <div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: SPACING.gapTight }}>
           <label htmlFor="kline-input-symbol" style={{ fontSize: TYPO.bodySize }}>
             代码：
           </label>
-          <input
-            id="kline-input-symbol"
-            value={symbolInput}
-            onChange={(e) => {
-              hasTypedRef.current = true;
-              setSymbolInput(e.target.value);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') applySymbol();
-            }}
-            placeholder="如 sh600000"
-            list="kline-symbol-list"
-            style={{
-              padding: '4px 8px',
-              marginLeft: SPACING.gapTight,
-              width: 120,
-              border: `1px solid ${COLORS.borderMedium}`,
-              borderRadius: RADIUS.sm,
-            }}
-          />
-          <datalist id="kline-symbol-list">
-            {symbolSuggestions.map((s) => (
-              <option key={s.symbol} value={s.symbol} label={s.name} />
-            ))}
-          </datalist>
+          {/*
+            代码智能搜索（与交易录入页同源）：输代码 / 中文名 / 拼音 → 联想下拉；
+            选中即加载（onSelect），无高亮时回车直接加载手输代码（onKeyDown）。
+          */}
+          <div style={{ width: 220, maxWidth: '70vw' }}>
+            <SymbolAutocomplete
+              id="kline-input-symbol"
+              value={symbolInput}
+              onChange={(v) => {
+                // 每次键入都是一次新意图：推进序号，作废在途的裸码解析结果（URL 同步/回车提交），
+                // 防止慢到的旧解析回填覆盖用户正在输入的内容
+                symbolIntentSeqRef.current++;
+                setSymbolInput(v);
+              }}
+              onSelect={(opt) => void applySymbol(opt.symbol)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void applySymbol();
+              }}
+            />
+          </div>
         </div>
         <div>
           <label htmlFor="kline-select-fq" style={{ fontSize: TYPO.bodySize }}>
@@ -748,7 +793,7 @@ export default function Kline() {
           </label>
         </div>
         <button
-          onClick={applySymbol}
+          onClick={() => void applySymbol()}
           disabled={loading}
           aria-busy={loading}
           style={{

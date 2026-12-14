@@ -118,6 +118,20 @@ describe('Trade · 买入 + 持仓查询', () => {
     // 均价含手续费：(1000+5)/100 = 10.05
     expect(body.data.avgCost).toBeCloseTo(10.05, 4);
   });
+
+  it('GET /api/holding/:asset_code 裸码查询 → 补前缀后查到同一持仓（交易录入页自动确认前的窗口）', async () => {
+    const CODE = 'sz000101';
+    await seedBuy(CODE);
+    const res = await bundle.app.inject({
+      method: 'GET',
+      url: '/api/holding/000101',
+      headers: authHeaders(),
+    });
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.body);
+    expect(body.data.asset_code).toBe('sz000101');
+    expect(body.data.totalQuantity).toBe(100);
+  });
 });
 
 describe('Trade · HOLDING_INSUFFICIENT', () => {
