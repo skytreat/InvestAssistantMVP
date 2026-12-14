@@ -11,6 +11,7 @@ import {
   YieldCurve,
   bucketByPeriod,
   buildCurveSeries,
+  slotOfPoints,
   type Caliber,
   type CurvePeriod,
   type HistoryPoint,
@@ -86,14 +87,13 @@ export default function PortfolioReturn() {
     () => buildCurveSeries(curvePoints, cashFlow, curvePeriod, caliber),
     [curvePoints, cashFlow, curvePeriod, caliber],
   );
-  /** 有快照的点在 `curveSlots` 里的下标（顺序与 `curvePoints` 一致），用于柱/线对齐 */
+  /**
+   * 每个原始快照点对应的槽下标（长度 = `curvePoints.length`），用于柱/线 x 轴对齐。
+   * 无效点保留占位、由 `YieldCurve` 内部剔除 —— 不要改成只列有效点（会整体错位）。
+   */
   const curveLineSlots = useMemo(
-    () =>
-      curveSlots
-        .map((s, i) => ({ s, i }))
-        .filter(({ s }) => s.yieldPct !== null)
-        .map(({ i }) => i),
-    [curveSlots],
+    () => slotOfPoints(curvePoints, curveSlots, curvePeriod),
+    [curvePoints, curveSlots, curvePeriod],
   );
 
   useEffect(() => {

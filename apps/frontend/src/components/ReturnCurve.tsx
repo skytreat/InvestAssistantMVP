@@ -118,10 +118,13 @@ export function buildCurveSeries(
   const byKey = new Map<number, CurveSlot>();
   for (const p of points) {
     const key = periodKeyOf(p.trade_date, period);
+    const rawYield = (caliber === 'price' ? p.total_assets_price_yield : p.total_assets_actual_yield) * 100;
     byKey.set(key, {
       key,
       label: periodLabelOf(key, period),
-      yieldPct: (caliber === 'price' ? p.total_assets_price_yield : p.total_assets_actual_yield) * 100,
+      // 非有限值归一为 `null`（= 该周期无可绘制的有效快照），与「无快照」同一语义：
+      // 柱保留、线跳过、页面提示可见。否则 `NaN !== null` 会让提示判断失效（PR #229 review）。
+      yieldPct: Number.isFinite(rawYield) ? rawYield : null,
       cashFlow: byKey.get(key)?.cashFlow ?? 0,
     });
   }
@@ -132,6 +135,20 @@ export function buildCurveSeries(
     else byKey.set(key, { key, label: periodLabelOf(key, period), yieldPct: null, cashFlow: c.cashFlow });
   }
   return [...byKey.values()].sort((a, b) => a.key - b.key);
+}
+
+/**
+ * 为 `YieldCurve.slotOf` 生成「原始点 → 柱状图槽下标」的映射
+ *
+ * 约定：返回数组**按传入 `points` 的原始顺序索引**，长度恒等于 `points.length`——
+ * 即使某点收益率无效（`YieldCurve` 内部会剔除）也保留其槽下标占位。
+ * 这样剔除无效点时只需按 `originalIndex` 取值，柱/线始终对齐；
+ * 若把本映射改成「只列有效点」，剔除后索引会整体错位（PR #229 review）。
+ */
+export function slotOfPoints(points: HistoryPoint[], slots: CurveSlot[], period: CurvePeriod): number[] {
+  const indexByKey = new Map<number, number>();
+  slots.forEach((s, i) => indexByKey.set(s.key, i));
+  return points.map((p) => indexByKey.get(periodKeyOf(p.trade_date, period)) ?? 0);
 }
 
 /**
@@ -206,8 +223,10 @@ export function YieldCurve({
   caliber: Caliber;
   onBackfilled?: () => void;
   /**
-   * 与上方柱状图共用的 x 轴域：`slotCount` = 周期槽总数，`slotOf[i]` = 第 i 个有快照的点
-   * 对应的槽下标。柱比线多一个周期（当月无快照）时，线仍与柱对齐而不是自顾自铺满宽度。
+   * 与上方柱状图共用的 x 轴域：`slotCount` = 周期槽总数；
+   * `slotOf[k]` = **第 k 个原始点**（`points` 顺序）对应的槽下标（可用 `slotOfPoints` 生成）。
+   * 无效点被内部剔除后仍按原始下标取值，保证柱/线对齐；柱比线多一个周期（当月无快照）时
+   * 线也不会自顾自铺满宽度。
    */
   slotOf?: number[];
   slotCount?: number;

@@ -1,7 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import React from 'react';
 import { render, screen } from '@testing-library/react';
-import { PnlBars, YieldCurve, type CurveSlot, type HistoryPoint } from '../../src/components/ReturnCurve';
+import {
+  PnlBars,
+  YieldCurve,
+  buildCurveSeries,
+  periodKeyOf,
+  slotOfPoints,
+  type CurveSlot,
+  type HistoryPoint,
+} from '../../src/components/ReturnCurve';
 
 /**
  * 非有限数值兜底（PR #229 review 评论）
@@ -62,5 +70,29 @@ describe('ReturnCurve · 非有限数值兜底', () => {
     expect(svg!.outerHTML).not.toMatch(/NaN/);
     expect(screen.getByTestId('pnl-bar-0')).toBeInTheDocument();
     expect(screen.getByTestId('pnl-bar-1')).toBeInTheDocument();
+  });
+
+  it('buildCurveSeries 非有限收益归一为 null；slotOfPoints 按原始点下标对齐槽位', () => {
+    const points = [point('2026-08-31', 0.01), point('2026-09-30', Number.NaN), point('2026-10-31', 0.03)];
+    const slots = buildCurveSeries(
+      points,
+      [{ month: '2026-07', cashFlow: 10, buyOut: 0, sellIn: 10, dividend: 0 }],
+      'monthly',
+      'price',
+    );
+
+    // 2026-07 只有现金流 → 槽 0；三个快照点依次落在槽 1 / 2 / 3
+    expect(slots.map((s) => s.key)).toEqual([
+      periodKeyOf('2026-07-01', 'monthly'),
+      periodKeyOf('2026-08-31', 'monthly'),
+      periodKeyOf('2026-09-30', 'monthly'),
+      periodKeyOf('2026-10-31', 'monthly'),
+    ]);
+    expect(slots[0].yieldPct).toBeNull();
+    expect(slots[1].yieldPct).toBeCloseTo(1);
+    expect(slots[2].yieldPct).toBeNull();
+    expect(slots[3].yieldPct).toBeCloseTo(3);
+    // 映射长度恒等于原始点数：中间无效点保留占位，剔除后不会整体错位
+    expect(slotOfPoints(points, slots, 'monthly')).toEqual([1, 2, 3]);
   });
 });
