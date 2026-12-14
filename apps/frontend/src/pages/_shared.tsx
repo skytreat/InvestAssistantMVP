@@ -10,6 +10,7 @@ import {
 } from '../theme/styles';
 import { groupNavItems } from '../components/SideNav';
 import type { NavItem } from '../components/SideNav';
+import BrandBanner from '../components/BrandBanner';
 
 /**
  * 共享样式对象 —— **re-export 自 `src/theme/styles.ts`（T66 分层收口）**
@@ -201,7 +202,8 @@ export function Navbar({ showFlatNav = true }: NavbarProps) {
           flexWrap: 'wrap',
         }}
       >
-        <span style={{ fontWeight: 'bold', fontSize: 20 }}>InvestAssistant</span>
+        {/* 2026-12-14：裸文字品牌升级为「标识 + 渐变字标 + 副标语」组件（窄屏自动收起副标语） */}
+        <BrandBanner compact={isMobile} />
 
         {/*
           T76 ③ · `<768px` 顶栏折叠为 hamburger 菜单
