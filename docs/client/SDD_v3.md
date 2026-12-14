@@ -1177,6 +1177,45 @@ V3 **不改插件引擎**（50ms 预算、参数校验、沙箱约束全部沿�
 > ⚠️ 实现前必须实测：`calcAllPositions` 的返回形状与 `user_asset_rel.watch` 的软删口径
 > （AGENTS 行动作门禁：权威来源 = 代码/库实测，不是注释）。
 
+#### 10.4.5 条件选股范围与底部形态插件（增量，2026-12-14）
+
+扩展 `POST /api/stockscan`（SDD §5.5 既有端点，**向后兼容**）与内置 `filter` 插件目录
+（12 → 14）。范围筛选是**请求级公共过滤**，不进插件 `paramSchema`，插件不感知行业/池子。
+
+**选股范围 `scope` 契约**（与 `asset_type` / `exclude_st` / `min_amount` / `market_cap_max` 一律 AND 求交）：
+
+| `scope.type` | 语义 | 校验/失败语义 |
+|---|---|---|
+| `all`（缺省） | 全市场（现有行为） | — |
+| `blocks` | 指定板块集合：`codes[]` + `block_type`（默认 `tdx_research`；多行业 = `tdx_research` 多选，概念/风格/地区同机制） | 每个代码须在 `raw_tdx_blocks_info` 中属于该类型（行业须 L1），否则 400 `PARAM_INVALID`；`codes` 为空 ⇒ 400 |
+| `watch` / `candidate` / `holdings` | 我的池子：`user_asset_rel`（`watch`/`candidate`、未软删）/ `calcAllPositions` 净持仓 > 0（与 `/api/positions` 同源） | 按 JWT（`request.user.sub`）解析；无用户或池为空 ⇒ **400，绝不回落全市场** |
+| `symbols` | 自定义标的清单 `symbols[]`（`sh/sz/bj`+6 位数字，去重后 ≤500） | 格式非法/为空/超上限 ⇒ 400 |
+
+- 旧字段兼容：`industry_code`（单值）与 `industry_codes[]`（多值）与 `scope.blocks.codes` **取并集**；
+  响应 `data.filters` 回显 `industryCodes` / `blockType` / `scopeType` / `scopeSymbols`
+  （`industryCode` 保留 = 首个代码或 `null`）。
+- SQL 形态：板块 = `EXISTS(... block_code IN (?…))`，标的池 = `k.symbol IN (?…)`，
+  仍在 `buildPoolQuery` 双分支内绑定，**禁止视图物化**（沿用 §10.1 PE2 ≤3s 口径）。
+- 板块选项端点：`GET /api/stockscan/blocks?block_type=tdx_research|concept|style|region`
+  （行业仍可走既有 `/api/stockscan/industries`，同为 L1）。板块归属为**当前快照口径**（成员表无日期维度），
+  选股页须明示；`asset_type=etf` 时板块范围恒空（成员表只有个股）。
+- 每条结果透传插件 `metrics`（`StockScanResult.metrics`），详情文本不足时前端以指标兜底展示。
+
+**新增内置 `filter` 插件**（判据为前复权收盘口径；默认参数为待校准经验起点，见下）：
+
+| id | 子类 | 判据要点 | 默认参数（起点） |
+|---|---|---|---|
+| `bottom_base_surge` 阴跌横盘放量大涨 | pattern | 以大涨日为锚三段连续窗口：①阴跌段累计跌幅 ≤ −15%（20 日）②底部横盘振幅 ≤12%（10 日）且均量 ≥ 阴跌段 1.5× ③最近 5 日内单日涨幅 ≥7% 且量 ≥ 横盘均量 2× 且收在当日振幅上部 15%；一字板默认剔除 | `declineDays=20, minDeclinePct=15, baseDays=10, maxBaseRangePct=12, minBaseVolumeRatio=1.5, surgeWindowDays=5, minSurgePct=7, minSurgeVolumeRatio=2, excludeOneWordSurge=true` |
+| `no_new_low_volume` 不创新低企稳放量 | volume | 锚点 = 企稳窗口前 20 日最低价；窗口（10 日）内 low/close 均不低于锚点×(1−1%) 且最新收盘 ≥ 锚点×(1+2%)；最近 3 日均量较窗口前 20 日量**中位数**超出 ≥50% | `stableDays=10, anchorDays=20, tolerancePct=1, minReboundFromAnchorPct=2, requireHigherLows=false, recentVolumeDays=3, baselineDays=20, minVolumeExcessPct=50` |
+
+两插件跨字段校验：`days` 须覆盖三段/锚点所需窗口（否则预取不足静默漏选）；`recentVolumeDays ≤ stableDays`。
+共用原子（区间振幅、均量/中位量、相邻涨幅、一字板判定）在引擎内单点实现，禁止复制分叉。
+
+**参数校准门禁（合入前置）**：默认参数须经全史走步回测校准后锁定（流程见实施计划）；
+校准脚本为离线工具（逐交易日 PIT 扫描 → 合成信号 → `strategyEffectiveness` 前向收益
+` t1/t5/t20`（需补 `t20`）→ 训练折选参、锁定留出集只报告一次），结果报告落 `docs/audit/`。
+校准未过的新增默认**不得声称为已验证最优**；选参以**平台区**为准（邻参不塌），非单点 argmax。
+
 ---
 
 ## 11. 数据模型（DDL）

@@ -470,6 +470,51 @@ function parseFilterSymbols(params: Record<string, unknown>): string[] {
   return [...new Set(out)];
 }
 
+// ---------------------------------------------------------------------------
+// 底部形态类 filter 插件共用原子（bottom_base_surge / no_new_low_volume 共用，
+// 避免两份实现口径分叉）。全部纯函数、零 IO；涨幅均为**前复权收盘价**口径
+// （插件上下文只有前复权 K 线，除权日涨幅会失真 —— SDD_v3 增量契约已明示）。
+// ---------------------------------------------------------------------------
+
+/** 一组 K 线的平均成交量（空组 → 0） */
+function avgVolumeOf(bars: readonly DailyKline[]): number {
+  if (bars.length === 0) return 0;
+  return bars.reduce((acc, k) => acc + k.volume, 0) / bars.length;
+}
+
+/** 中位数（抗单根异常巨量；偶数个取中间两值均值） */
+function medianOf(values: readonly number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/** 区间振幅 %：(maxHigh − minLow) / minClose × 100；minClose ≤ 0 → Infinity（必然不满足横盘上限） */
+function rangePctOf(bars: readonly DailyKline[]): number {
+  if (bars.length === 0) return Number.POSITIVE_INFINITY;
+  const maxHigh = Math.max(...bars.map((k) => k.high));
+  const minLow = Math.min(...bars.map((k) => k.low));
+  const minClose = Math.min(...bars.map((k) => k.close));
+  if (!(minClose > 0)) return Number.POSITIVE_INFINITY;
+  return ((maxHigh - minLow) / minClose) * 100;
+}
+
+/** 相邻两根收盘涨幅 %（prevClose ≤ 0 → NaN） */
+function dailyChangePct(prevClose: number, close: number): number {
+  return prevClose > 0 ? ((close - prevClose) / prevClose) * 100 : Number.NaN;
+}
+
+/** 一字板近似：开高低收四价相等（浮点用相对 epsilon 比较） */
+function isOneWordBar(k: DailyKline): boolean {
+  const eps = Math.max(1e-9, Math.abs(k.close) * 1e-9);
+  return (
+    Math.abs(k.open - k.high) <= eps &&
+    Math.abs(k.high - k.low) <= eps &&
+    Math.abs(k.low - k.close) <= eps
+  );
+}
+
 export const builtinPlugins: Plugin[] = [
   // ---------- RSI 超买超卖（T96：threshold 拆为 oversold/overbought） ----------
   definePlugin({
@@ -1051,6 +1096,308 @@ export const builtinPlugins: Plugin[] = [
           timestamp: new Date().toISOString(),
           metrics: { close: last.close, prevHigh, volumeRatio: ratio, lookback, amount: last.amount },
           detail: `收盘 ${last.close.toFixed(2)} 突破前 ${lookback} 日最高 ${prevHigh.toFixed(2)}，量比 ${ratio.toFixed(2)} ≥ ${volumeRatio}`,
+        });
+      }
+
+      signals.sort((a, b) => (b.strength ?? 0) - (a.strength ?? 0));
+      return signals.slice(0, limit);
+    },
+  }),
+
+  // ---------- 阴跌横盘放量大涨（filter：三段形态） ----------
+  /*
+   * 以「大涨日」为锚倒推三段连续窗口（同一标的只报以最强的大涨锚计的一次）：
+   *   ① 阴跌段：大涨前 baseDays+declineDays 窗口中更早的 declineDays 根，
+   *      累计跌幅（以阴跌段前一根收盘为基准）≤ −minDeclinePct；
+   *   ② 底部横盘段：紧挨大涨日之前的 baseDays 根，振幅 ≤ maxBaseRangePct
+   *      且均量 ≥ 阴跌段均量 × minBaseVolumeRatio（「横盘放量」）；
+   *   ③ 大涨：最近 surgeWindowDays 根内至少一根单日涨幅（前复权口径）≥ minSurgePct、
+   *      量 ≥ 横盘均量 × minSurgeVolumeRatio、收盘位于当日振幅上部 15% 区间。
+   * 一字板大涨默认剔除（excludeOneWordSurge，关掉则收盘位置判据对平价 K 线放行）。
+   * 默认参数为待全史回测校准的经验起点（见 SDD_v3 增量契约「参数校准」节）。
+   */
+  definePlugin({
+    id: 'bottom_base_surge',
+    name: '阴跌横盘放量大涨',
+    version: '1.0.0',
+    author: 'invest-core',
+    period: 'daily',
+    category: 'filter',
+    subCategory: 'pattern',
+    complexity: 'simple',
+    description:
+      '筛选「阴跌 N 日 → 底部横盘放量 → 最近 M 日放量大涨」三段形态的标的（涨幅为前复权收盘口径）',
+    paramSchema: [
+      ...FILTER_SYMBOL_FIELDS,
+      { key: 'declineDays', label: '阴跌段天数', type: 'integer', default: 20, min: 5, max: 60 },
+      { key: 'minDeclinePct', label: '阴跌累计跌幅下限(%)', type: 'number', default: 15, min: 1, max: 60 },
+      { key: 'baseDays', label: '横盘段天数', type: 'integer', default: 10, min: 3, max: 40 },
+      { key: 'maxBaseRangePct', label: '横盘振幅上限(%)', type: 'number', default: 12, min: 1, max: 50 },
+      { key: 'minBaseVolumeRatio', label: '横盘放量倍数(相对阴跌段均量)', type: 'number', default: 1.5, min: 0.5, max: 10 },
+      { key: 'surgeWindowDays', label: '大涨回溯天数', type: 'integer', default: 5, min: 1, max: 20 },
+      { key: 'minSurgePct', label: '大涨单日涨幅下限(%)', type: 'number', default: 7, min: 1, max: 30 },
+      { key: 'minSurgeVolumeRatio', label: '大涨量比下限(相对横盘均量)', type: 'number', default: 2, min: 0.5, max: 10 },
+      { key: 'excludeOneWordSurge', label: '剔除一字板大涨', type: 'boolean', default: true },
+      { key: 'days', label: '回溯天数', type: 'integer', default: 120, min: 30, max: 365 },
+      { key: 'limit', label: '候选返回上限', type: 'integer', default: 50, min: 1, max: 500 },
+    ],
+    validateCrossFields(params) {
+      const need =
+        (params.declineDays as number) + (params.baseDays as number) + (params.surgeWindowDays as number) + 1;
+      if (typeof params.days === 'number' && params.days < need) {
+        throw new PluginParamError(
+          'bottom_base_surge',
+          'days',
+          `回溯天数须 ≥ 阴跌+横盘+大涨窗口+1（当前需 ≥ ${need}，days=${params.days}）`,
+        );
+      }
+    },
+    async execute(ctx, params) {
+      const declineDays = params.declineDays as number;
+      const minDeclinePct = params.minDeclinePct as number;
+      const baseDays = params.baseDays as number;
+      const maxBaseRangePct = params.maxBaseRangePct as number;
+      const minBaseVolumeRatio = params.minBaseVolumeRatio as number;
+      const surgeWindowDays = params.surgeWindowDays as number;
+      const minSurgePct = params.minSurgePct as number;
+      const minSurgeVolumeRatio = params.minSurgeVolumeRatio as number;
+      const excludeOneWordSurge = params.excludeOneWordSurge !== false;
+      const days = params.days as number;
+      const limit = params.limit as number;
+
+      const symbols = parseFilterSymbols(params);
+      if (symbols.length === 0) return [];
+
+      const klineMap =
+        symbols.length > 1
+          ? await ctx.batchGetDailyKlines(symbols, days)
+          : new Map<string, DailyKline[]>([[symbols[0], await ctx.getDailyKlines(symbols[0], days)]]);
+
+      const signals: PluginSignal[] = [];
+      for (const symbol of symbols) {
+        const klines = klineMap.get(symbol) ?? [];
+        const n = klines.length;
+        if (n < declineDays + baseDays + 1) continue;
+
+        let best: {
+          s: number;
+          declinePct: number;
+          rangePct: number;
+          baseVolumeRatio: number;
+          surgePct: number;
+          surgeVolumeRatio: number;
+        } | null = null;
+
+        const sFrom = Math.max(0, n - surgeWindowDays);
+        for (let s = sFrom; s < n; s++) {
+          const baseEnd = s - 1;
+          const baseStart = baseEnd - baseDays + 1;
+          const declineEnd = baseStart - 1;
+          const declineStart = declineEnd - declineDays + 1;
+          if (declineStart < 0) continue;
+
+          const baseSeg = klines.slice(baseStart, baseEnd + 1);
+          const rangePct = rangePctOf(baseSeg);
+          if (!(rangePct <= maxBaseRangePct)) continue;
+
+          const declineSeg = klines.slice(declineStart, declineEnd + 1);
+          const baselineClose = declineStart > 0 ? klines[declineStart - 1].close : klines[declineStart].close;
+          if (!(baselineClose > 0)) continue;
+          const declinePct = ((klines[declineEnd].close - baselineClose) / baselineClose) * 100;
+          if (!(declinePct <= -minDeclinePct)) continue;
+
+          const declineAvgVol = avgVolumeOf(declineSeg);
+          const baseAvgVol = avgVolumeOf(baseSeg);
+          if (!(declineAvgVol > 0) || !(baseAvgVol > 0)) continue;
+          const baseVolumeRatio = baseAvgVol / declineAvgVol;
+          if (!(baseVolumeRatio >= minBaseVolumeRatio)) continue;
+
+          const surge = klines[s];
+          if (excludeOneWordSurge && isOneWordBar(surge)) continue;
+          const surgePct = dailyChangePct(klines[s - 1].close, surge.close);
+          if (!(surgePct >= minSurgePct)) continue;
+          const surgeVolumeRatio = surge.volume / baseAvgVol;
+          if (!(surgeVolumeRatio >= minSurgeVolumeRatio)) continue;
+          const amplitude = surge.high - surge.low;
+          if (amplitude > 0 && surge.close < surge.low + 0.85 * amplitude) continue;
+
+          const cand = { s, declinePct, rangePct, baseVolumeRatio, surgePct, surgeVolumeRatio };
+          if (
+            best === null ||
+            cand.surgePct * cand.surgeVolumeRatio > best.surgePct * best.surgeVolumeRatio
+          ) {
+            best = cand;
+          }
+        }
+        if (best === null) continue;
+
+        const declineScore = Math.min(1, Math.abs(best.declinePct) / (minDeclinePct * 1.5 || 1));
+        const baseScore = Math.max(
+          0,
+          Math.min(1, (maxBaseRangePct - best.rangePct) / (maxBaseRangePct || 1)),
+        );
+        const baseVolScore = Math.min(1, best.baseVolumeRatio / ((minBaseVolumeRatio || 1) * 2));
+        const surgeScore =
+          Math.min(1, best.surgePct / ((minSurgePct || 1) * 2)) *
+          Math.min(1, best.surgeVolumeRatio / ((minSurgeVolumeRatio || 1) * 2));
+        const strength = Math.min(
+          1,
+          Math.max(0.1, (declineScore + baseScore + baseVolScore + surgeScore) / 4),
+        );
+        const surgeDaysAgo = n - 1 - best.s;
+        signals.push({
+          symbol,
+          signalType: 'BUY',
+          strength,
+          pluginId: 'bottom_base_surge',
+          timestamp: new Date().toISOString(),
+          metrics: {
+            close: klines[n - 1].close,
+            declinePct: best.declinePct,
+            baseRangePct: best.rangePct,
+            baseVolumeRatio: best.baseVolumeRatio,
+            surgePct: best.surgePct,
+            surgeVolumeRatio: best.surgeVolumeRatio,
+            surgeDaysAgo,
+          },
+          detail: `阴跌${declineDays}日 ${best.declinePct.toFixed(1)}% → 横盘${baseDays}日振幅${best.rangePct.toFixed(1)}%(量比${best.baseVolumeRatio.toFixed(2)}) → ${surgeDaysAgo === 0 ? '当日' : `${surgeDaysAgo}日前`}大涨${best.surgePct.toFixed(1)}%(量比${best.surgeVolumeRatio.toFixed(2)})`,
+        });
+      }
+
+      signals.sort((a, b) => (b.strength ?? 0) - (a.strength ?? 0));
+      return signals.slice(0, limit);
+    },
+  }),
+
+  // ---------- 不创新低企稳放量（filter） ----------
+  /*
+   * 企稳窗口 = 最近 stableDays 根；锚点 = 窗口之前 anchorDays 根的最低价。
+   * 硬判据：窗口内每根 low 与 close 均不低于锚点×(1−tolerancePct)，且最新收盘
+   * ≥ 锚点×(1+minReboundFromAnchorPct)（「不创新低且收回锚点上方」的可检验定义）；
+   * requireHigherLows=true 时另加后半窗口最低低点 ≥ 前半窗口（高点上移）。
+   * 放量：最近 recentVolumeDays 根均量 ÷ 稳定窗口之前 baselineDays 根量**中位数**
+   * ≥ 1 + minVolumeExcessPct/100（中位数抗单根异常巨量；基期在窗口之前避免污染）。
+   */
+  definePlugin({
+    id: 'no_new_low_volume',
+    name: '不创新低企稳放量',
+    version: '1.0.0',
+    author: 'invest-core',
+    period: 'daily',
+    category: 'filter',
+    subCategory: 'volume',
+    complexity: 'simple',
+    description:
+      '筛选最近若干日不创新低、收盘收回锚点低点上方企稳且成交量较此前基期中位数放大的标的',
+    paramSchema: [
+      ...FILTER_SYMBOL_FIELDS,
+      { key: 'stableDays', label: '企稳窗口(最近N日)', type: 'integer', default: 10, min: 3, max: 60 },
+      { key: 'anchorDays', label: '锚点回溯天数', type: 'integer', default: 20, min: 5, max: 120 },
+      { key: 'tolerancePct', label: '不创新低容忍(%)', type: 'number', default: 1, min: 0, max: 10 },
+      { key: 'minReboundFromAnchorPct', label: '收盘距锚点低点下限(%)', type: 'number', default: 2, min: 0, max: 30 },
+      { key: 'requireHigherLows', label: '要求后半窗口低点不低于前半', type: 'boolean', default: false },
+      { key: 'recentVolumeDays', label: '放量统计根数(最近K日)', type: 'integer', default: 3, min: 1, max: 10 },
+      { key: 'baselineDays', label: '量能基期天数(窗口之前M日)', type: 'integer', default: 20, min: 5, max: 120 },
+      { key: 'minVolumeExcessPct', label: '放量超出基期下限(%)', type: 'number', default: 50, min: 0, max: 500 },
+      { key: 'days', label: '回溯天数', type: 'integer', default: 120, min: 30, max: 365 },
+      { key: 'limit', label: '候选返回上限', type: 'integer', default: 50, min: 1, max: 500 },
+    ],
+    validateCrossFields(params) {
+      const need =
+        (params.stableDays as number) +
+        Math.max(params.anchorDays as number, params.baselineDays as number) +
+        1;
+      if (typeof params.days === 'number' && params.days < need) {
+        throw new PluginParamError(
+          'no_new_low_volume',
+          'days',
+          `回溯天数须 ≥ 企稳窗口+max(锚点,基期)+1（当前需 ≥ ${need}，days=${params.days}）`,
+        );
+      }
+      if (
+        typeof params.recentVolumeDays === 'number' &&
+        typeof params.stableDays === 'number' &&
+        params.recentVolumeDays > params.stableDays
+      ) {
+        throw new PluginParamError(
+          'no_new_low_volume',
+          'recentVolumeDays',
+          `放量统计根数不得超过企稳窗口（recentVolumeDays=${params.recentVolumeDays} > stableDays=${params.stableDays}）`,
+        );
+      }
+    },
+    async execute(ctx, params) {
+      const stableDays = params.stableDays as number;
+      const anchorDays = params.anchorDays as number;
+      const tolerancePct = params.tolerancePct as number;
+      const minReboundFromAnchorPct = params.minReboundFromAnchorPct as number;
+      const requireHigherLows = params.requireHigherLows === true;
+      const recentVolumeDays = params.recentVolumeDays as number;
+      const baselineDays = params.baselineDays as number;
+      const minVolumeExcessPct = params.minVolumeExcessPct as number;
+      const days = params.days as number;
+      const limit = params.limit as number;
+
+      const symbols = parseFilterSymbols(params);
+      if (symbols.length === 0) return [];
+
+      const klineMap =
+        symbols.length > 1
+          ? await ctx.batchGetDailyKlines(symbols, days)
+          : new Map<string, DailyKline[]>([[symbols[0], await ctx.getDailyKlines(symbols[0], days)]]);
+
+      const signals: PluginSignal[] = [];
+      for (const symbol of symbols) {
+        const klines = klineMap.get(symbol) ?? [];
+        const n = klines.length;
+        const stableStart = n - stableDays;
+        if (stableStart < Math.max(anchorDays, baselineDays)) continue;
+
+        const anchorSeg = klines.slice(stableStart - anchorDays, stableStart);
+        const anchorLow = Math.min(...anchorSeg.map((k) => k.low));
+        if (!(anchorLow > 0)) continue;
+        const floor = anchorLow * (1 - tolerancePct / 100);
+
+        const stableSeg = klines.slice(stableStart);
+        if (!stableSeg.every((k) => k.low >= floor && k.close >= floor)) continue;
+
+        const last = klines[n - 1];
+        const reboundPct = ((last.close - anchorLow) / anchorLow) * 100;
+        if (!(reboundPct >= minReboundFromAnchorPct)) continue;
+
+        if (requireHigherLows && stableDays >= 2) {
+          const half = Math.floor(stableDays / 2);
+          const firstMinLow = Math.min(...stableSeg.slice(0, half).map((k) => k.low));
+          const secondMinLow = Math.min(...stableSeg.slice(half).map((k) => k.low));
+          if (!(secondMinLow >= firstMinLow)) continue;
+        }
+
+        const baselineSeg = klines.slice(stableStart - baselineDays, stableStart);
+        const baselineMedian = medianOf(baselineSeg.map((k) => k.volume));
+        if (!(baselineMedian > 0)) continue;
+        const recentAvgVol = avgVolumeOf(klines.slice(n - recentVolumeDays));
+        const volumeRatio = recentAvgVol / baselineMedian;
+        const volumeExcessPct = (volumeRatio - 1) * 100;
+        if (!(volumeExcessPct >= minVolumeExcessPct)) continue;
+
+        const volScore = Math.min(1, volumeRatio / 3);
+        const reboundScore = Math.min(1, reboundPct / 10);
+        const strength = Math.min(1, Math.max(0.1, (volScore + reboundScore) / 2));
+        signals.push({
+          symbol,
+          signalType: 'BUY',
+          strength,
+          pluginId: 'no_new_low_volume',
+          timestamp: new Date().toISOString(),
+          metrics: {
+            close: last.close,
+            anchorLow,
+            reboundPct,
+            volumeRatio,
+            volumeExcessPct,
+            stableLow: Math.min(...stableSeg.map((k) => k.low)),
+          },
+          detail: `近${stableDays}日不破锚点低${anchorLow.toFixed(2)}(容忍${tolerancePct}%)，收盘距锚点+${reboundPct.toFixed(1)}%，量较基期中位数+${volumeExcessPct.toFixed(0)}%`,
         });
       }
 

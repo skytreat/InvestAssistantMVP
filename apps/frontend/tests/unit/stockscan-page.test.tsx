@@ -123,6 +123,9 @@ function installDefaultMock(
     if (url === '/stockscan/industries') {
       return Promise.resolve(mockResponse(industries));
     }
+    if (url.startsWith('/stockscan/blocks')) {
+      return Promise.resolve(mockResponse(industries));
+    }
     return Promise.resolve(mockResponse([]));
   });
   postMock.mockImplementation((url: string) => {
@@ -191,34 +194,63 @@ describe('F-S1 · 公共过滤（标的类型 / 排除 ST / 行业）', () => {
     await waitFor(() => expect(lastScanPayload().exclude_st).toBe(true));
   });
 
-  it('行业数据源不可用（选项为空）→ 控件 **disabled** + 显式文案，且不提交 industry_code', async () => {
+  it('行业范围但数据源不可用（选项为空）→ 显式文案，提交被拦（绝不回落全市场）', async () => {
     const user = userEvent.setup();
     renderWithRouter(<StockScan />);
 
-    const industry = (await screen.findByLabelText('行业：')) as HTMLSelectElement;
-    expect(industry).toBeDisabled();
-    expect(screen.getByText('行业数据源暂不可用')).toBeInTheDocument();
+    await user.selectOptions(await screen.findByLabelText('选股范围：'), 'industry');
+    expect(await screen.findByText('行业数据源暂不可用')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '开始选股' }));
-    await waitFor(() => expect(postMock).toHaveBeenCalled());
-    // 无可用行业 ⇒ 绝不提交 industry_code（宁可不过滤，也不静默清空结果）
-    expect(lastScanPayload()).not.toHaveProperty('industry_code');
+    expect(await screen.findByText('请至少选择一个行业')).toBeInTheDocument();
+    // 未发选股请求 ⇒ 不会静默扫全市场
+    expect(postMock.mock.calls.filter((c) => c[0] === '/stockscan')).toHaveLength(0);
   });
 
-  it('行业选项可用 → 下拉启用，选中后提交 industry_code（block_code）', async () => {
+  it('行业多选 → 提交 scope.blocks（tdx_research，含已选全部代码）', async () => {
     installDefaultMock(DEFAULT_RESULTS, INDUSTRIES);
     const user = userEvent.setup();
     renderWithRouter(<StockScan />);
 
-    const industry = (await screen.findByLabelText('行业：')) as HTMLSelectElement;
-    expect(industry).not.toBeDisabled();
+    await user.selectOptions(await screen.findByLabelText('选股范围：'), 'industry');
+    await user.click(await screen.findByLabelText('煤炭'));
+    await user.click(screen.getByLabelText('电力'));
     expect(screen.queryByText('行业数据源暂不可用')).not.toBeInTheDocument();
-    expect(Array.from(industry.options).map((o) => o.textContent)).toEqual(['全部', '煤炭', '电力']);
 
-    await user.selectOptions(industry, 'sh881013');
     await user.click(screen.getByRole('button', { name: '开始选股' }));
     await waitFor(() => expect(postMock).toHaveBeenCalled());
-    expect(lastScanPayload().industry_code).toBe('sh881013');
+    const scope = lastScanPayload().scope as { type: string; block_type: string; codes: string[] };
+    expect(scope.type).toBe('blocks');
+    expect(scope.block_type).toBe('tdx_research');
+    expect(new Set(scope.codes)).toEqual(new Set(['sh881001', 'sh881013']));
+  });
+
+  it('板块多选（概念）→ 提交 scope.blocks（block_type=concept）', async () => {
+    installDefaultMock(DEFAULT_RESULTS, INDUSTRIES);
+    const user = userEvent.setup();
+    renderWithRouter(<StockScan />);
+
+    await user.selectOptions(await screen.findByLabelText('选股范围：'), 'blocks');
+    await user.click(await screen.findByLabelText('煤炭'));
+    await user.click(screen.getByRole('button', { name: '开始选股' }));
+    await waitFor(() => expect(postMock).toHaveBeenCalled());
+    const scope = lastScanPayload().scope as { type: string; block_type: string; codes: string[] };
+    expect(scope).toMatchObject({ type: 'blocks', block_type: 'concept', codes: ['sh881001'] });
+  });
+
+  it('指定标的 → 解析清单提交 scope.symbols；我的自选 → scope.type=watch', async () => {
+    const user = userEvent.setup();
+    renderWithRouter(<StockScan />);
+
+    await user.selectOptions(await screen.findByLabelText('选股范围：'), 'symbols');
+    await user.type(await screen.findByLabelText('指定标的代码'), 'sh600000, sz000001');
+    await user.click(screen.getByRole('button', { name: '开始选股' }));
+    await waitFor(() => expect(postMock).toHaveBeenCalled());
+    expect(lastScanPayload().scope).toEqual({ type: 'symbols', symbols: ['sh600000', 'sz000001'] });
+
+    await user.selectOptions(screen.getByLabelText('选股范围：'), 'watch');
+    await user.click(screen.getByRole('button', { name: '开始选股' }));
+    await waitFor(() => expect(lastScanPayload().scope).toEqual({ type: 'watch' }));
   });
 
   it('最低成交额（万元）→ 提交给后端时换算成「元」', async () => {

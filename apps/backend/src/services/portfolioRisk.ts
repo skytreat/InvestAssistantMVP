@@ -355,6 +355,82 @@ export async function loadIndustryOptions(): Promise<IndustryOption[]> {
 }
 
 /**
+ * 条件选股可选板块类型白名单（2026-11-06 实测 `raw_tdx_blocks_info.block_type` 取值）。
+ * 行业 = `tdx_research` 的一种；概念/风格/地区与行业同表同构，选股范围统一按板块处理。
+ */
+export const SCAN_BLOCK_TYPES = ['tdx_research', 'concept', 'style', 'region'] as const;
+export type ScanBlockType = (typeof SCAN_BLOCK_TYPES)[number];
+
+export function isScanBlockType(v: unknown): v is ScanBlockType {
+  return typeof v === 'string' && (SCAN_BLOCK_TYPES as readonly string[]).includes(v);
+}
+
+export interface BlockOption {
+  code: string;
+  name: string;
+  blockType: ScanBlockType;
+}
+
+/**
+ * 读取某一类板块的选股可选列表（选股页多选板块用）。
+ * `tdx_research` 仍只取 L1（与行业口径一致，避免一/二/三级重复挂靠放大）；
+ * 其余类型不加层级过滤。数据缺失/查询失败 → 空数组（前端据此禁用并显式提示）。
+ */
+export async function loadBlockOptions(blockType: ScanBlockType): Promise<BlockOption[]> {
+  try {
+    const isIndustry = blockType === 'tdx_research';
+    const rows = await queryDuckDB<{ block_code: string; block_name: string | null }>(
+      isIndustry
+        ? `SELECT block_code, block_name
+             FROM raw_tdx_blocks_info
+            WHERE block_type = ? AND block_level = ? AND block_name IS NOT NULL
+            ORDER BY block_code`
+        : `SELECT block_code, block_name
+             FROM raw_tdx_blocks_info
+            WHERE block_type = ? AND block_name IS NOT NULL
+            ORDER BY block_code`,
+      isIndustry ? [blockType, resolveIndustryBlockLevel()] : [blockType],
+    );
+    const out: BlockOption[] = [];
+    const seen = new Set<string>();
+    for (const r of rows) {
+      const code = String(r.block_code ?? '').trim();
+      const name = String(r.block_name ?? '').trim();
+      if (!code || !name || seen.has(code)) continue;
+      seen.add(code);
+      out.push({ code, name, blockType });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 校验选股范围里的板块代码是否全部属于指定类型（行业须 L1）。
+ * 任一代码不存在/类型不符 → false（路由据此 400，绝不静默放行后查空）。
+ */
+export async function validateBlockCodes(codes: string[], blockType: ScanBlockType): Promise<boolean> {
+  if (codes.length === 0) return false;
+  try {
+    const isIndustry = blockType === 'tdx_research';
+    const placeholders = codes.map(() => '?').join(', ');
+    const rows = await queryDuckDB<{ block_code: string }>(
+      isIndustry
+        ? `SELECT block_code FROM raw_tdx_blocks_info
+            WHERE block_type = ? AND block_level = ? AND block_code IN (${placeholders})`
+        : `SELECT block_code FROM raw_tdx_blocks_info
+            WHERE block_type = ? AND block_code IN (${placeholders})`,
+      isIndustry ? [blockType, resolveIndustryBlockLevel(), ...codes] : [blockType, ...codes],
+    );
+    const found = new Set(rows.map((r) => String(r.block_code ?? '').trim()));
+    return codes.every((c) => found.has(c));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 读取「标的 → 行业名」映射（**1 次查询**，供 `/api/holding` 等请求内使用）。
  *
  * 与 {@link loadIndustryMapping} 的差别：不先查 DISTINCT block_type（省 1 次往返），
