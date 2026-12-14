@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DuckDBInstance } from '@duckdb/node-api';
 import {
+  checkFactorLag,
   migrateToLive,
   publishSnapshot,
   revertSnapshot,
@@ -231,6 +232,17 @@ describe('quotes 只读快照发布（ADR-034 T162）', () => {
     const fixed = await verifySnapshot(livePath, VERIFY);
     expect(fixed.checks.find((c) => c.name === 'factor-exdiv-jump')?.ok).toBe(true);
     expect(fixed.ok).toBe(true);
+  });
+
+  it('因子落后检测：poll 因子停在上一交易日 → lagging，供 quotes-update 自愈重跑', async () => {
+    await createMarketDb(livePath, '2026-12-11', ['sh600000']);
+    expect((await checkFactorLag(livePath)).lagging).toBe(false);
+
+    await appendBarsWithoutFactor(livePath, '2026-12-12', ['sh600000']);
+    const lag = await checkFactorLag(livePath);
+    expect(lag.lagging).toBe(true);
+    expect(lag.klineMaxDate).toBe('2026-12-12');
+    expect(lag.factorMaxDate).toBe('2026-12-11');
   });
 
   it('结构门失败时不替换旧快照', async () => {

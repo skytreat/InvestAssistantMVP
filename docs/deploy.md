@@ -351,7 +351,7 @@ sudo journalctl -u caddy -f
 > （SQLite 的 `datetime('now','localtime')` 依赖它）。
 
 ```text
-17:00（北京时间）systemd timer -> quotes-update（flock → tdx2db 写 live 并失败自动重试 1 次 → publish 派生只读快照；未拆分时回退直写 serve）
+17:00（北京时间）systemd timer -> quotes-update（flock → tdx2db 写 live 并失败自动重试 1 次 → 因子落后日线时限时自愈重跑 1 次（`QUOTES_FACTOR_HEAL_TIMEOUT_SEC`，默认 600s）→ publish 派生只读快照；未拆分时回退直写 serve）
 17:01（北京时间）Fastify cron -> 读取 tdx2db 结果并写 system_log，然后 C1-C12 数据校验
 17:02（北京时间）Fastify cron -> 插件信号生成（依赖 DuckDB）
 17:03（北京时间）Fastify cron -> 除权事件同步

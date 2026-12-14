@@ -273,6 +273,10 @@ describe('cron_sequence_trigger — 6 段 Fastify cron 的触发时刻与顺序�
     expect(update).toMatch(/flock -n 9/);
     expect(update).toMatch(/tdx2db-run/);
     expect(update).toMatch(/quotes-publish/);
+    // 因子落后自愈（2026-12-11 事故）：publish 前检测 factor-lag，落后则单次限时重跑
+    expect(update).toMatch(/factor-lag/);
+    expect(update).toMatch(/TDX2DB_ATTEMPTS=1/);
+    expect(update).toMatch(/QUOTES_FACTOR_HEAL_TIMEOUT_SEC/);
   });
 
   it('cron_sequence_trigger: 6 段 Fastify cron 的注册顺序 = 17:01 校验 / 17:02 信号 / 17:03 除权 / 17:04 纸面日更 / 17:05 备份 / 17:15 模拟回测', () => {

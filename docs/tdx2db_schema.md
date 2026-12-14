@@ -70,7 +70,7 @@
 
 #### 契约风险：视图正确性完全依赖稠密完整性
 
-视图以 `COALESCE(f.hfq_factor, 1)` 左连接精确日期取因子：**缺行时当日价按 `1/latest_hfq` 失真（非除权日也错）**；行在但除权日未跳变时，历史整体错位一个除权倍数。2026-12-11 生产事故（实施计划 I-44）：上游 `workflow/plan.go` 的 `NeedFactor = NeedDaily || factorLatest.Before(basicLatest)` 用补算前的旧 basic 日期比较，basic 与 factor 同停前一日时误判"因子无需重算"，basic 随后补齐而因子步被跳过，整批缺行。我方防线在库外：publish 结构门 `factor-latest-date` / `factor-coverage`（单标的覆盖）/ `factor-exdiv-jump`（除权跳变恒等式）+ C3（滞后 ERROR）+ C9（缺行计数），见 SDD §5.7。**视图由 tdx2db `InitSchema` 每次 `CREATE OR REPLACE`，禁止手工改 live 视图**（次日 cron 即还原）；缺行/未跳变只能按恒等式补数据后重新 publish。
+视图以 `COALESCE(f.hfq_factor, 1)` 左连接精确日期取因子：**缺行时当日价按 `1/latest_hfq` 失真（非除权日也错）**；行在但除权日未跳变时，历史整体错位一个除权倍数。2026-12-11 生产事故（实施计划 I-44）：上游 `workflow/plan.go` 的 `NeedFactor = NeedDaily || factorLatest.Before(basicLatest)` 用补算前的旧 basic 日期比较，basic 与 factor 同停前一日时误判"因子无需重算"，basic 随后补齐而因子步被跳过，整批缺行。我方防线在库外：publish 结构门 `factor-latest-date` / `factor-coverage`（单标的覆盖）/ `factor-exdiv-jump`（除权跳变恒等式）+ C3（滞后 ERROR）+ C9（缺行计数），见 SDD §5.7。**视图由 tdx2db `InitSchema` 每次 `CREATE OR REPLACE`，禁止手工改 live 视图**（次日 cron 即还原）；缺行/未跳变只能按恒等式补数据后重新 publish。`deploy/quotes-update` 在 publish 前检测因子落后并限时自愈重跑一次 tdx2db（`quotePublish factor-lag` 退出 10 触发），仍落后才交给 publish 门拦截。
 
 ### 1.5 `raw_gbbq` —— 股本变迁 / 权息事件表（MVP 只取 category=1）
 

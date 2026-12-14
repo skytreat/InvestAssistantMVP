@@ -107,6 +107,12 @@ export interface MigrateResult {
   bytes: number;
 }
 
+export interface FactorLagResult {
+  klineMaxDate: string | null;
+  factorMaxDate: string | null;
+  lagging: boolean;
+}
+
 interface Connection {
   run(sql: string, params?: unknown[]): Promise<unknown>;
   runAndReadAll(
@@ -226,6 +232,32 @@ async function readMaxDate(conn: Connection, table: string, column: string): Pro
 async function readRowCount(conn: Connection, table: string): Promise<number> {
   const result = await conn.runAndReadAll(`SELECT count(*) FROM ${quoteIdent(table)}`);
   return toNumber(result.getRows()[0]?.[0]);
+}
+
+/**
+ * 检测复权因子是否落后日线（2026-12-11 事故自愈入口）。
+ *
+ * 上游 tdx2db 的补算规划（`workflow/plan.go`：`NeedFactor = NeedDaily || factorLatest.Before(basicLatest)`）
+ * 在「日线已入库、basic/factor 同停前一日」的部分失败状态下会漏算因子并成功退出。
+ * `deploy/quotes-update` 在 publish 前调用本函数，落后即限时重跑一次 tdx2db；
+ * 仍落后则由 publish 结构门（factor-latest-date 等）硬拦。
+ */
+export async function checkFactorLag(
+  livePath: string,
+  options: { dateTable?: string; dateColumn?: string } = {},
+): Promise<FactorLagResult> {
+  const dateTable = options.dateTable ?? 'raw_kline_daily';
+  const dateColumn = options.dateColumn ?? 'date';
+  assertSafeDuckDbPath(livePath, '行情库路径');
+  return withConnection(livePath, async (conn) => {
+    const klineMaxDate = await readMaxDate(conn, dateTable, dateColumn);
+    const factorMaxDate = await readMaxDate(conn, 'raw_adjust_factor', dateColumn);
+    return {
+      klineMaxDate,
+      factorMaxDate,
+      lagging: klineMaxDate !== null && factorMaxDate !== klineMaxDate,
+    };
+  });
 }
 
 /**

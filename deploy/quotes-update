@@ -11,6 +11,12 @@ BASE_DIR="${QUOTES_BASE_DIR:-/opt/invol/IA_Prod}"
 LOCK_FILE="${QUOTES_LOCK_FILE:-$BASE_DIR/.quotes.live.lock}"
 TDX2DB_RUN="${TDX2DB_RUN_BIN:-/usr/local/bin/tdx2db-run}"
 PUBLISH_BIN="${QUOTES_PUBLISH_BIN:-/usr/local/bin/quotes-publish}"
+APP_DIR="${QUOTES_APP_DIR:-$BASE_DIR/app}"
+ENV_FILE="${QUOTES_ENV_FILE:-$BASE_DIR/.env.local}"
+NODE_BIN="${NODE_BIN:-/usr/bin/node}"
+# 因子落后自愈的单次重跑上限（秒）。补算段只跑 basic/factor（实测分钟级），
+# 600s 足够且保证 2×30min 主尝试 + 10min 自愈 ≤ TimeoutStartSec=4500。
+HEAL_TIMEOUT_SEC="${QUOTES_FACTOR_HEAL_TIMEOUT_SEC:-600}"
 
 mkdir -p "$(dirname "$LOCK_FILE")"
 exec 9>"$LOCK_FILE"
@@ -42,4 +48,27 @@ if [ ! -f "$LIVE_DB" ]; then
 fi
 
 "$TDX2DB_RUN"
+
+# 因子落后自愈（2026-12-11 事故）：上游 tdx2db 的补算规划在「日线已入库、
+# basic/factor 同停前一日」时会漏算复权因子并成功退出（plan.go NeedFactor
+# 与补算前的旧 basic 日期比较）。这里在 publish 前检测：因子落后日线 → 限时
+# 重跑一次（单次尝试、独立状态文件，不覆盖主尝试的 T168 观测记录）。
+# 仍落后则由 publish 结构门硬拦并保留旧快照，最终以失败告警。
+factor_lag_rc=0
+if [ -f "$APP_DIR/dist/cli/quotePublish.js" ]; then
+    env_args=()
+    if [ -f "$ENV_FILE" ]; then
+        env_args+=("--env-file=$ENV_FILE")
+    fi
+    "$NODE_BIN" "${env_args[@]}" "$APP_DIR/dist/cli/quotePublish.js" \
+        factor-lag --live "$LIVE_DB" >/dev/null 2>&1 || factor_lag_rc=$?
+fi
+if [ "$factor_lag_rc" -eq 10 ]; then
+    echo "[quotes-update] 复权因子落后日线，重跑一次 tdx2db（自愈，上限 ${HEAL_TIMEOUT_SEC}s）" >&2
+    TDX2DB_ATTEMPTS=1 \
+    TDX2DB_ATTEMPT_TIMEOUT_SEC="$HEAL_TIMEOUT_SEC" \
+    TDX2DB_RUN_STATUS_FILE="$BASE_DIR/.tdx2db-run-status-heal.json" \
+        "$TDX2DB_RUN" || true
+fi
+
 "$PUBLISH_BIN"
