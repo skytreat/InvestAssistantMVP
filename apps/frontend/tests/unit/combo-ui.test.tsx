@@ -263,6 +263,8 @@ describe('组合策略编辑（PA-08）', () => {
   });
 
   it('T153-B：冷却根数字段已下线 —— 编辑器不渲染、保存 payload 不含 cooldownBars', async () => {
+    // ⚠️ 必须给成功响应体：onSaved 会把返回的 ComboItem 追加进列表渲染，null 会触发 ComboSection 渲染崩溃
+    postMock.mockResolvedValueOnce(mockResponse({ ...COMBO, id: 'cmb_new2', name: '无冷却组合' }));
     renderWithRouter(<Settings />, { initialEntries: ['/settings?tab=combos'] });
     await screen.findByTestId('combos-section');
     await userEvent.click(screen.getByTestId('combo-new'));
