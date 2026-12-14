@@ -391,6 +391,8 @@ export async function verifySnapshot(filePath: string, options: VerifyOptions = 
         // 单标的覆盖：全局最新日一致仍可能有个别标的当日缺行（缺行者当日 qfq 按 1/latest 失真）。
         // 口径：当日交易过、此前有因子历史、类为 stock/etf 的标的，当日因子行必须存在；
         // 无历史新上市标的的 COALESCE(1) 本就正确，豁免。类表缺失则本项与除权跳变项一并判失败。
+        // 性能：真库（1.1GB、因子 2184 万行、日线 3000 万行）实测本项与除权跳变项各约 0.8s；
+        // DuckDB 为列存扫描，无传统索引可加，无需限制日期范围。
         if (!present.has('raw_symbol_class')) {
           add('factor-coverage', false, '对象不存在 raw_symbol_class');
           add('factor-exdiv-jump', false, '对象不存在 raw_symbol_class');
@@ -455,7 +457,11 @@ export async function verifySnapshot(filePath: string, options: VerifyOptions = 
                  SELECT symbol, hfq_factor AS cf FROM ${quoteIdent('raw_adjust_factor')}
                  WHERE ${quoteIdent(dateColumn)} = CAST(? AS DATE)
                )
-               SELECT e.symbol, curf.cf, prevf.pf * prevc.pc * (1 + e.tr_ps) / (prevc.pc - e.div_ps) AS expected
+               SELECT e.symbol,
+                      curf.cf,
+                      CASE WHEN prevc.pc > e.div_ps
+                           THEN prevf.pf * prevc.pc * (1 + e.tr_ps) / (prevc.pc - e.div_ps)
+                      END AS expected
                FROM ex e
                INNER JOIN ${quoteIdent('raw_symbol_class')} sc
                  ON sc.symbol = e.symbol AND sc.class IN ('stock', 'etf')
@@ -463,14 +469,19 @@ export async function verifySnapshot(filePath: string, options: VerifyOptions = 
                  ON k.symbol = e.symbol AND k.${quoteIdent(dateColumn)} = CAST(? AS DATE)
                INNER JOIN prevf ON prevf.symbol = e.symbol
                INNER JOIN prevc ON prevc.symbol = e.symbol
-               LEFT JOIN curf ON curf.symbol = e.symbol
-               WHERE prevc.pc > e.div_ps`,
+               LEFT JOIN curf ON curf.symbol = e.symbol`,
               [maxDate, maxDate, maxDate, maxDate, maxDate],
             );
             const mismatches: string[] = [];
+            let unjudged = 0;
             for (const row of exRows.getRows()) {
               const symbol = String(row[0]);
               const actual = row[1] === null || row[1] === undefined ? null : toNumber(row[1]);
+              // expected 为 NULL = 前收 ≤ 派现（分母非正），恒等式无法判定：计数曝光而不是静默跳过
+              if (row[2] === null || row[2] === undefined) {
+                unjudged += 1;
+                continue;
+              }
               const expected = toNumber(row[2]);
               if (
                 actual === null ||
@@ -479,12 +490,15 @@ export async function verifySnapshot(filePath: string, options: VerifyOptions = 
                 mismatches.push(symbol);
               }
             }
+            const unjudgedNote =
+              unjudged > 0 ? `；跳过 ${unjudged} 只（前收≤派现，恒等式无法判定，需人工核对）` : '';
             add(
               'factor-exdiv-jump',
               mismatches.length === 0,
-              mismatches.length === 0
+              (mismatches.length === 0
                 ? '当日除权标的因子跳变与恒等式一致'
-                : `跳变不一致 ${mismatches.length} 只（示例: ${mismatches.slice(0, 5).join(', ')}）`,
+                : `跳变不一致 ${mismatches.length} 只（示例: ${mismatches.slice(0, 5).join(', ')}）`) +
+                unjudgedNote,
             );
           }
         }

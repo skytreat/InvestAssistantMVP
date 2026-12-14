@@ -278,12 +278,21 @@ describe('validator_deep — C9 复权因子抽样', () => {
  * - sh600008：12-11 才上市、无任何因子历史 → 不计（COALESCE 1/latest 1 本就正确）
  * 12-10 对照组：全部有因子行 → C9 PASS、C3 PASS
  */
-// ⚠️ 独立目录：本文件其他 describe 的 cleanup() 会删共享 tmpDir，夹具必须隔离在外
-const C9_FIXTURE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'invest-c9fixt-'));
-const C9_FIXTURE_PATH = path.join(C9_FIXTURE_DIR, 'c9-fixture.duckdb');
+// ⚠️ 独立目录：本文件其他 describe 的 cleanup() 会删共享 tmpDir，夹具必须隔离在外。
+// 在 beforeAll 中创建（不在模块顶层），并注册 exit 兜底，避免进程崩溃/超时时残留 /tmp 目录。
+let C9_FIXTURE_DIR = '';
+let C9_FIXTURE_PATH = '';
 
 async function createC9FixtureDb(): Promise<void> {
-  fs.mkdirSync(C9_FIXTURE_DIR, { recursive: true });
+  C9_FIXTURE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'invest-c9fixt-'));
+  C9_FIXTURE_PATH = path.join(C9_FIXTURE_DIR, 'c9-fixture.duckdb');
+  process.once('exit', () => {
+    try {
+      if (C9_FIXTURE_DIR) fs.rmSync(C9_FIXTURE_DIR, { recursive: true, force: true });
+    } catch {
+      /* exit 兜底清理失败不抛 */
+    }
+  });
   const instance = await DuckDBInstance.create(C9_FIXTURE_PATH);
   try {
     const conn = await instance.connect();
@@ -364,7 +373,7 @@ describe('validator_deep — C9 当日因子缺行（真实 DuckDB）', () => {
   afterAll(async () => {
     const mockMod = await import('../../src/db/duckdb.js');
     await mockMod.closeDuckDBInstance();
-    fs.rmSync(C9_FIXTURE_DIR, { recursive: true, force: true });
+    if (C9_FIXTURE_DIR) fs.rmSync(C9_FIXTURE_DIR, { recursive: true, force: true });
   });
 
   beforeEach(() => {

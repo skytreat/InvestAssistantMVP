@@ -209,12 +209,14 @@ describe('quotes 只读快照发布（ADR-034 T162）', () => {
     expect(result.ok).toBe(true);
   });
 
-  it('除权日因子未跳变（值仍为旧因子）时跳变校验失败，跳对后通过', async () => {
-    await createMarketDb(livePath, '2026-12-10', ['sh600000']);
-    await appendBars(livePath, '2026-12-11', ['sh600000']);
-    // 12-11 除权：每股派现 0.1 元（c1=1.0/10），前收 10.5（夹具 12-10 收盘）
+  it('除权日因子未跳变（值仍为旧因子）时跳变校验失败，跳对后通过；前收≤派现的标的计数曝光', async () => {
+    await createMarketDb(livePath, '2026-12-10', ['sh600000', 'sh600001']);
+    await appendBars(livePath, '2026-12-11', ['sh600000', 'sh600001']);
+    // 12-11 除权（前收 10.5）：sh600000 每股派现 0.1 元（c1=1.0/10）；
+    // sh600001 每股派现 20 元（c1=200/10）> 前收 → 恒等式分母非正，只能跳过并计数。
     await withDb(livePath, async (conn) => {
       await conn.run(`INSERT INTO raw_gbbq VALUES (1, 'sh600000', DATE '2026-12-11', 1.0, 0, 0, 0)`);
+      await conn.run(`INSERT INTO raw_gbbq VALUES (1, 'sh600001', DATE '2026-12-11', 200.0, 0, 0, 0)`);
     });
     // 因子仍为 1.0（未按 10.5/(10.5-0.1) 跳变）
     const stale = await verifySnapshot(livePath, VERIFY);
@@ -222,15 +224,18 @@ describe('quotes 只读快照发布（ADR-034 T162）', () => {
     const staleCheck = stale.checks.find((c) => c.name === 'factor-exdiv-jump');
     expect(staleCheck?.ok).toBe(false);
     expect(staleCheck?.detail).toContain('sh600000');
+    expect(staleCheck?.detail).toContain('跳过 1 只（前收≤派现');
 
-    // 按公式跳变到新因子后通过（且覆盖检查不受影响）
+    // 按公式跳变到新因子后通过（跳过项仍曝光，不静默）
     await withDb(livePath, async (conn) => {
       await conn.run(
         `UPDATE raw_adjust_factor SET hfq_factor = 10.5 / 10.4 WHERE symbol = 'sh600000' AND date = DATE '2026-12-11'`,
       );
     });
     const fixed = await verifySnapshot(livePath, VERIFY);
-    expect(fixed.checks.find((c) => c.name === 'factor-exdiv-jump')?.ok).toBe(true);
+    const fixedCheck = fixed.checks.find((c) => c.name === 'factor-exdiv-jump');
+    expect(fixedCheck?.ok).toBe(true);
+    expect(fixedCheck?.detail).toContain('跳过 1 只（前收≤派现');
     expect(fixed.ok).toBe(true);
   });
 
