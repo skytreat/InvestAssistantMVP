@@ -136,6 +136,8 @@ beforeEach(() => {
         ]);
       case '/strategy/signals/7/outcome':
         return mockResponse(OUTCOME);
+      case '/strategy/combos':
+        return mockResponse([{ id: 'c1', name: '我的组合策略', enabled: true }]);
       case '/strategy/effectiveness':
         return mockResponse(EFFECTIVENESS);
       case '/portfolio/risk-check':
@@ -236,6 +238,51 @@ describe('T150 策略有效性页（/strategy/effectiveness）', () => {
     expect(screen.getByText(/样本不足（3 条）/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '导出汇总' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '导出明细' })).toBeInTheDocument();
+  });
+
+  it('分组下钻（按策略）的分组值显示中文策略名：普通插件名 / 组合名，取不到映射时回退原始值', async () => {
+    const adoption = {
+      adopted: 1,
+      ignored: 1,
+      pending: 0,
+      processed: 2,
+      insufficientSample: true,
+      adoptionRate: null,
+    };
+    const group = (value: string) => ({
+      groupBy: 'plugin',
+      value,
+      stats: [{ ...EMPTY_STATS, horizon: 't1' }],
+      feeModels: [],
+      adoption,
+    });
+    getMock.mockImplementation(async (url: string) => {
+      switch (url) {
+        case '/strategy/plugins':
+          return mockResponse(PLUGINS);
+        case '/strategy/combos':
+          return mockResponse([{ id: 'c1', name: '我的组合策略', enabled: true }]);
+        case '/strategy/effectiveness':
+          return mockResponse({
+            ...EFFECTIVENESS,
+            groups: [group('rsi_oversold'), group('combo:c1'), group('unknown_plugin')],
+          });
+        case '/signal':
+          return mockResponse([]);
+        default:
+          return mockResponse({ data: [] });
+      }
+    });
+    renderWithRouter(<StrategyEffectiveness />);
+
+    // 普通插件：显示 /strategy/plugins 的中文名，不显示 plugin_id
+    expect(await screen.findByText('RSI 超卖')).toBeInTheDocument();
+    expect(screen.queryByText('rsi_oversold')).not.toBeInTheDocument();
+    // 组合策略：combo:<id> 翻译为组合中文名
+    expect(screen.getByText('我的组合策略')).toBeInTheDocument();
+    expect(screen.queryByText('combo:c1')).not.toBeInTheDocument();
+    // 无映射的插件 id：回退原始值（不白屏、不丢行）
+    expect(screen.getByText('unknown_plugin')).toBeInTheDocument();
   });
 
   it('标的列展示「名称(代码)」并链接到 K 线页', async () => {
