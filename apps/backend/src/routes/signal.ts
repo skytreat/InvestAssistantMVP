@@ -49,6 +49,79 @@ async function attachAssetNames<T extends object>(
   });
 }
 
+export interface ComboEvaluationInfo {
+  /** 最近一次组合求值发生的 log_date（ISO 日期） */
+  trade_date: string;
+  combos: Array<{
+    combo_id: string;
+    config_version: number | null;
+    /** 该组合最近一次求值是否产出过信号（detail.signals > 0） */
+    matched: boolean;
+    signal_count: number;
+  }>;
+}
+
+/**
+ * T155-①（2026-12-13 owner 裁决）：组合未命中留痕（不落信号表）。
+ *
+ * 组合 NO_SIGNAL 不写 `user_strategy_signal`（保持「信号表只存成立信号」语义），
+ * 此前页面无法区分「已评估未命中」与「未评估」。这里读当日 `system_log` 中
+ * `plugin_execute` 的组合求值明细（`comboStrategy` 在求值完成时写入 detail JSON：
+ * `{comboId, configVersion, signals, ...}`），透出给前端区分两种「无组合结论」。
+ * 只保留该用户自己的组合（按 `strategy_combo.user_id` 过滤）；解析/查询失败返回
+ * null（不让列表接口因标记计算失败而 500）。
+ */
+export function loadComboEvaluation(userId: number): ComboEvaluationInfo | null {
+  try {
+    const db = ConfigStore.getInstance().db;
+    const rows = db
+      .prepare(
+        `SELECT log_date, detail FROM system_log
+          WHERE log_type = 'plugin_execute' AND detail LIKE '%"comboId"%'
+            AND log_date = (
+              SELECT MAX(log_date) FROM system_log
+               WHERE log_type = 'plugin_execute' AND detail LIKE '%"comboId"%'
+            )
+          ORDER BY id DESC`,
+      )
+      .all() as Array<{ log_date: string; detail: string | null }>;
+    if (rows.length === 0) return null;
+
+    const ownCombos = new Set(
+      (
+        db
+          .prepare(`SELECT id FROM strategy_combo WHERE user_id = ? AND is_deleted = 0`)
+          .all(userId) as Array<{ id: string }>
+      ).map((r) => r.id),
+    );
+
+    const byCombo = new Map<string, ComboEvaluationInfo['combos'][number]>();
+    for (const row of rows) {
+      if (!row.detail) continue;
+      let parsed: { comboId?: unknown; configVersion?: unknown; signals?: unknown };
+      try {
+        parsed = JSON.parse(row.detail) as typeof parsed;
+      } catch {
+        continue;
+      }
+      if (typeof parsed.comboId !== 'string' || !ownCombos.has(parsed.comboId)) continue;
+      if (byCombo.has(parsed.comboId)) continue; // ORDER BY id DESC ⇒ 首见即最新
+      const signalCount =
+        typeof parsed.signals === 'number' && Number.isFinite(parsed.signals) ? parsed.signals : 0;
+      byCombo.set(parsed.comboId, {
+        combo_id: parsed.comboId,
+        config_version: typeof parsed.configVersion === 'number' ? parsed.configVersion : null,
+        matched: signalCount > 0,
+        signal_count: signalCount,
+      });
+    }
+    if (byCombo.size === 0) return null;
+    return { trade_date: rows[0].log_date, combos: [...byCombo.values()] };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 策略信号查询 API（T28 + T54）
  *
@@ -318,7 +391,9 @@ export async function registerSignalRoutes(app: FastifyInstance) {
               : watchSet.has(code)
                 ? 'watch'
                 : null;
-        return { ...r, scope: scopeOf, is_cash: cashSet.has(code) };
+        // T134：列表不下发 snapshot_json（每行数 KB，走 GET /api/signal/:id/snapshot 按需取）
+        const { snapshot_json: _snapshotJson, ...rowWithoutSnapshot } = r;
+        return { ...rowWithoutSnapshot, scope: scopeOf, is_cash: cashSet.has(code) };
       });
 
       reply.send(
@@ -333,6 +408,8 @@ export async function registerSignalRoutes(app: FastifyInstance) {
           display_dedupe: dedupe,
           // T154：回显请求的 scope（null = 缺省全量）
           scope: requestedScope,
+          // T155-①：最近一次组合求值的留痕（区分「已评估未命中」与「未评估」），无记录为 null
+          combo_evaluation: loadComboEvaluation(user.sub),
         }),
       );
     } catch (err) {
@@ -516,6 +593,34 @@ export async function registerSignalRoutes(app: FastifyInstance) {
       unchanged,
     };
   };
+
+  /**
+   * GET /api/signal/:id/snapshot —— T134 触发快照（按需取，列表不下发 snapshot_json）
+   *
+   * 返回 `{ snapshot }`：解析后的载荷对象（契约见 SDD_v3 §10.4.1），
+   * 历史信号（快照功能落地前生成）为 null。归属校验：仅本人信号。
+   */
+  app.get('/api/signal/:id/snapshot', async (request, reply) => {
+    const user = (request as AuthedRequest).user;
+    const id = Number((request.params as { id: string }).id);
+    if (!Number.isFinite(id) || id <= 0) return reply.code(400).send(fail(400, 'INVALID_ID', 'id 非法'));
+    const row = ConfigStore.getInstance()
+      .db.prepare(
+        `SELECT snapshot_json FROM user_strategy_signal
+          WHERE id = ? AND user_id = ? AND is_deleted = 0`,
+      )
+      .get(id, user.sub) as { snapshot_json: string | null } | undefined;
+    if (!row) return reply.code(404).send(fail(404, 'NOT_FOUND', '信号不存在'));
+    let snapshot: unknown = null;
+    if (row.snapshot_json) {
+      try {
+        snapshot = JSON.parse(row.snapshot_json) as unknown;
+      } catch {
+        snapshot = null;
+      }
+    }
+    reply.send(ok({ snapshot }));
+  });
 
   // T134（V3.4）信号采纳/忽略标注；F4 Step C 补互斥与幂等
   app.patch('/api/signal/:id/adopt', async (request, reply) => {

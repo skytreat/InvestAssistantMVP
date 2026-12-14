@@ -220,6 +220,8 @@ export function createCombo(db: Database.Database, input: CreateComboInput): Com
   assertConditions(input.conditions);
   const assetScope = input.assetScope ?? 'all';
   assertAssetScope(assetScope);
+  // T153-B（2026-12-13）：cooldownBars 已下线（假参数），前端不再提交/展示。
+  // 后端保留接收与落库仅为历史客户端/配置兼容；该值不参与信号生成或去重。
   const cooldownBars = input.cooldownBars ?? 3;
   assertCooldownBars(cooldownBars);
 

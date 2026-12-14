@@ -34,8 +34,8 @@
       "file": "tests/integration/cronSequence.test.ts",
       "suites": ["cron_sequence_trigger — 运行层（仅真机，CI 跳过）"],
       "test": "cron_sequence_trigger (run): 反向验证 —— 停掉 timer 后本 describe 全 FAIL",
-      "condition": "同上（CI 或无 systemd）",
-      "reason": "反向验证依赖真机停/启 timer，单测内无法执行（契约由 T102 gate 文档手工验证）。"
+      "condition": "恒 skip（真机手工 gate，步骤见 docs/deploy.md「T102 真机反向验证」）",
+      "reason": "反向验证须停/启生产 timer，单测内执行不安全且不可逆自动化；原占位 expect(true) 已于 2026-12-13 移除改为本 skip，避免真机假绿。"
     },
     {
       "file": "tests/unit/restoreDrill.test.ts",

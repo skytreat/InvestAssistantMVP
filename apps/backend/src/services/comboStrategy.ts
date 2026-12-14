@@ -23,7 +23,7 @@ import { listCombos, type Combo, type ComboAssetScope } from './comboRepo.js';
 import { getAssetClass } from './assetClass.js';
 import { fetchAssetClasses } from './marketData.js';
 import { writeSystemLog } from './logger.js';
-import type { Plugin, PluginExecutionResult, PluginSignal } from './pluginEngine.js';
+import type { Plugin, PluginExecutionResult, PluginSignal, SignalSnapshotBar } from './pluginEngine.js';
 
 /** 组合信号 plugin_id 前缀（`combo:<comboId>`） */
 export const COMBO_PLUGIN_PREFIX = 'combo:';
@@ -66,6 +66,11 @@ export interface ExecuteCombosOptions {
     params: Record<string, unknown>,
     symbol: string,
   ) => Promise<PluginExecutionResult>;
+  /**
+   * T134：触发快照 bars 载荷（可选）。引擎注入（走预取缓存）；不传 ⇒ bars 为空数组，
+   * 组合条件与 configVersion 仍会写入快照。
+   */
+  loadBars?: (symbol: string) => Promise<SignalSnapshotBar[]>;
 }
 
 type ScopeResolution = { ok: true; symbols: string[] } | { ok: false; reason: string };
@@ -132,6 +137,11 @@ function synthesizeSignal(
   symbol: string,
   match: ComboMatch,
   timestamp: string,
+  snapshotExtra?: {
+    configVersion: number | null;
+    conditions: Array<{ pluginId: string; params: Record<string, unknown> }>;
+    bars: SignalSnapshotBar[];
+  },
 ): PluginSignal {
   return {
     symbol,
@@ -142,6 +152,17 @@ function synthesizeSignal(
     label: match.direction === 'BUY' ? '组合买入' : '组合卖出',
     metrics: { strength: match.strength, conditionCount: match.matchedPluginIds.length },
     detail: `AND 成立：${match.matchedPluginIds.join(' + ')}（最弱一环 ${match.minPluginId}）`,
+    // T134：组合信号快照（条件参数 + 配置版本 + bars），落 snapshot_json 供回溯/参数维度统计
+    ...(snapshotExtra
+      ? {
+          snapshot: {
+            v: 1 as const,
+            bars: snapshotExtra.bars,
+            configVersion: snapshotExtra.configVersion,
+            combo: { comboId, conditions: snapshotExtra.conditions },
+          },
+        }
+      : {}),
   };
 }
 
@@ -280,7 +301,24 @@ export async function executeCombos(options: ExecuteCombosOptions): Promise<Comb
         }
         const match = evaluateCombo(conditionResults);
         if (match) {
-          comboSignals.push(synthesizeSignal(combo.id, symbol, match, timestamp));
+          let bars: SignalSnapshotBar[] = [];
+          if (options.loadBars) {
+            try {
+              bars = await options.loadBars(symbol);
+            } catch {
+              bars = [];
+            }
+          }
+          comboSignals.push(
+            synthesizeSignal(combo.id, symbol, match, timestamp, {
+              configVersion: combo.configVersion ?? null,
+              conditions: conditionPlugins.map((item) => ({
+                pluginId: item.plugin.id,
+                params: item.params,
+              })),
+              bars,
+            }),
+          );
         }
       }
     } catch (err) {

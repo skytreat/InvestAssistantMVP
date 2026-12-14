@@ -508,6 +508,37 @@ describe('T149 · 信号操作列（采纳/忽略 → PATCH /signal/:id/{adopt|i
     await userEvent.click(await screen.findByRole('button', { name: '忽略' }));
     await waitFor(() => expect(patchMock).toHaveBeenCalledWith('/signal/1/ignore'));
   });
+
+  it('T134：点「快照」→ GET /signal/1/snapshot 并展开面板（bars + 参数）', async () => {
+    getMock.mockImplementation((url: string) => {
+      if (url === '/market/latest-date') return Promise.resolve(mockResponse({ date: '2026-11-06' }));
+      if (url === '/signal/top5') return Promise.resolve(mockResponse([], DEFAULT_META));
+      if (url === '/signal/1/snapshot') {
+        return Promise.resolve(
+          mockResponse({
+            snapshot: {
+              v: 1,
+              bars: [
+                { date: '2026-10-10', open: 9, high: 10, low: 8.5, close: 9.5, volume: 100, amount: 950 },
+                { date: '2026-10-12', open: 10, high: 11, low: 9.8, close: 10.8, volume: 200, amount: 2160 },
+              ],
+              params: { period: 6 },
+            },
+          }),
+        );
+      }
+      return Promise.resolve(pagedResponse([BUY_ROW], 1, 1, 1));
+    });
+    renderWithRouter(<Signals />);
+
+    const btn = await screen.findByTestId('signal-snapshot-btn');
+    await userEvent.click(btn);
+    const panel = await screen.findByTestId('signal-snapshot-panel');
+    expect(panel).toHaveTextContent('信号 #1 的触发快照');
+    expect(panel).toHaveTextContent('2026-10-12');
+    expect(panel).toHaveTextContent('10.8');
+    expect(panel).toHaveTextContent('"period":6');
+  });
 });
 
 /** F3 · 今日 Top 5 摘要区（PRD_v3 §4.2） */
@@ -827,6 +858,29 @@ describe('T154 · 分组视图组内聚合与综合结论', () => {
 
     const conclusion = await screen.findByTestId('signals-group-conclusion-sh600000');
     expect(conclusion).toHaveTextContent('无组合结论');
+  });
+
+  it('T155-①：已评估未命中时结论注明评估日期与组合数（区分「未评估」）', async () => {
+    installPagedMock([
+      {
+        rows: [BUY_ROW],
+        totalPages: 1,
+        total: 1,
+        meta: {
+          combo_evaluation: {
+            trade_date: '2026-11-06',
+            combos: [
+              { combo_id: 'c1', matched: false, signal_count: 0 },
+              { combo_id: 'c2', matched: false, signal_count: 0 },
+            ],
+          },
+        },
+      },
+    ]);
+    renderWithRouter(<Signals />);
+
+    const conclusion = await screen.findByTestId('signals-group-conclusion-sh600000');
+    expect(conclusion).toHaveTextContent('无组合结论（2026-11-06 已评估 2 个组合，均未成立）');
   });
 
   it('综合结论：同标的组合 buy+sell ⇒ 卖出优先（细则⑦）', async () => {

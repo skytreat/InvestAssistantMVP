@@ -383,6 +383,32 @@ flock，忙碌返回 409）；旧模式下入口先进写窗口让锁，快照�
 管理端 Dashboard 在 admin 登录后会显示当日 ERROR 红色横幅；配置 `WECOM_WEBHOOK_URL`
 后重试耗尽后的终态还会推送到企业微信（见「企业微信失败告警」）。
 
+### T102 真机反向验证（手工 gate）
+
+验证「探针不是恒绿」：停掉 timer 后运行层探针（`cronSequence.test.ts` 运行层三条）
+必须变红，恢复后必须变绿。单测内不执行此验证（恒 skip，已登记 `skip-allowlist.json`），
+按以下步骤在部署机手工执行并留档（命令输出粘贴到验收记录）：
+
+```bash
+# 1) 基线：三条探针应全 PASS（在部署机跑该测试文件的运行层用例，或逐条执行下方等价命令）
+systemctl is-enabled tdx2db-update.timer            # 期望输出: enabled（注：is-enabled 只看启用状态，停用≠取消启用）
+systemctl list-timers tdx2db-update.timer --no-pager   # NEXT 为下一工作日 17:00 (Asia/Shanghai)
+journalctl -u tdx2db.service --no-pager -n 5          # 应见 Finished tdx2db.service
+
+# 2) 停 timer（反向验证本体）
+sudo systemctl stop tdx2db-update.timer
+
+# 3) 复核：list-timers 应无 NEXT（或显示无下次触发）；当日停机时段内 journalctl 不应新增 Finished 记录
+systemctl list-timers tdx2db-update.timer --no-pager
+
+# 4) 恢复并确认变绿
+sudo systemctl start tdx2db-update.timer
+systemctl list-timers tdx2db-update.timer --no-pager   # NEXT 恢复
+```
+
+> ⚠️ `is-enabled` 在 `stop` 后仍为 `enabled`（启用与运行是两个状态）——敏感探针是
+> `list-timers` 的 NEXT 与 journalctl 新记录，不要用 is-enabled 一条判反向验证结果。
+
 ## CD（每日定时部署）
 
 > 2026-11-10 新增，2026-11-11 修订。日常发布走 GitHub Actions `CD Production`；手工升级仍可用 `deploy/deploy.sh`。

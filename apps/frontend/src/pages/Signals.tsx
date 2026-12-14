@@ -273,6 +273,14 @@ export default function Signals() {
   const [latestQuoteDate, setLatestQuoteDate] = useState<string | null>(null);
   /** F6：冷却展示合并窗口（后端下发；仅用于旁注文案）*/
   const [cooldownBars, setCooldownBars] = useState<number>(3);
+  /**
+   * T155-①：最近一次组合求值留痕（后端 `combo_evaluation`，读 system_log 不落信号表）。
+   * 有记录且全部未命中 ⇒ 综合结论文案改「已评估未命中」，与「未评估」区分开。
+   */
+  const [comboEvaluation, setComboEvaluation] = useState<{
+    trade_date: string;
+    combos: Array<{ combo_id: string; matched: boolean; signal_count: number }>;
+  } | null>(null);
 
   /**
    * 行情最新日（独立取一次，仅用于「当前展示日 vs 行情最新日」旁注）
@@ -300,6 +308,48 @@ export default function Signals() {
   /** F2：当前展开的关联成交详情（null = 未展开）*/
   const [tradeDetail, setTradeDetail] = useState<LinkedTradeDetail | null>(null);
   const [tradeDetailLoading, setTradeDetailLoading] = useState(false);
+
+  /** T134：触发快照查看（按需取 GET /api/signal/:id/snapshot，null = 未展开）*/
+  interface SignalSnapshotPayload {
+    v: number;
+    bars: Array<{
+      date: string;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+      amount: number;
+    }>;
+    params?: Record<string, unknown>;
+    configVersion?: number | null;
+    combo?: {
+      comboId: string;
+      conditions: Array<{ pluginId: string; params: Record<string, unknown> }>;
+    };
+  }
+  const [snapshotView, setSnapshotView] = useState<{
+    signalId: number;
+    snapshot: SignalSnapshotPayload | null;
+  } | null>(null);
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
+
+  const openSnapshot = async (id: number) => {
+    setSnapshotLoading(true);
+    try {
+      const res = await api.get(`/signal/${id}/snapshot`);
+      if (isOkEnvelope(res.data)) {
+        const data = res.data.data as { snapshot: SignalSnapshotPayload | null } | null;
+        setSnapshotView({ signalId: id, snapshot: data?.snapshot ?? null });
+      } else {
+        setActMsg(String(res.data?.message ?? '查询触发快照失败'));
+      }
+    } catch (e) {
+      setActMsg(extractErrorMessage(e, '查询触发快照失败'));
+    } finally {
+      setSnapshotLoading(false);
+    }
+  };
 
   /**
    * F2：按信号查关联成交（读取侧）
@@ -451,7 +501,12 @@ export default function Signals() {
           trade_date_source?: DateSource;
           latest_quote_date?: string | null;
           cooldown_bars?: number;
+          combo_evaluation?: {
+            trade_date: string;
+            combos: Array<{ combo_id: string; matched: boolean; signal_count: number }>;
+          } | null;
         };
+        setComboEvaluation(meta.combo_evaluation ?? null);
         const source = meta.trade_date_source ?? 'explicit';
         setResolvedSource(source);
         setResolvedDate(source === 'explicit' ? null : (meta.trade_date ?? null));
@@ -789,6 +844,14 @@ export default function Signals() {
                 onClick={() => void linkTrade(row.id!)}
               >
                 关联交易
+              </button>
+              {/* T134：触发快照（按需取，历史信号无快照时面板内明示） */}
+              <button
+                data-testid="signal-snapshot-btn"
+                style={{ ...buttonStyle, padding: '2px 8px', fontSize: TYPO.captionSize }}
+                onClick={() => void openSnapshot(row.id!)}
+              >
+                快照
               </button>
               {/* F2：未成交 → 跳转交易录入并预填 signal_id（录入时自动回填关联） */}
               {row.trade_status !== 'traded' || row.link_broken === true ? (
@@ -1172,6 +1235,72 @@ export default function Signals() {
         </div>
       ) : null}
 
+      {/* T134：触发快照面板（点行内「快照」后展开，不跳页） */}
+      {snapshotView ? (
+        <div
+          data-testid="signal-snapshot-panel"
+          style={{
+            ...cardStyle,
+            marginBottom: SPACING.gapTight,
+            fontSize: TYPO.smallSize,
+            lineHeight: 1.8,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <strong>信号 #{snapshotView.signalId} 的触发快照</strong>
+            <button
+              style={{ ...buttonStyle, padding: '2px 8px', fontSize: TYPO.captionSize }}
+              onClick={() => setSnapshotView(null)}
+            >
+              关闭
+            </button>
+          </div>
+          {snapshotLoading ? (
+            <div style={{ color: COLORS.textMuted }}>加载中…</div>
+          ) : !snapshotView.snapshot ? (
+            <div style={{ color: COLORS.textMuted }}>历史信号（快照功能落地前生成），无触发快照</div>
+          ) : (
+            <div>
+              {snapshotView.snapshot.params ? (
+                <div>{`执行参数：${JSON.stringify(snapshotView.snapshot.params)}`}</div>
+              ) : null}
+              {snapshotView.snapshot.combo ? (
+                <div>
+                  {`组合：${snapshotView.snapshot.combo.comboId}`}
+                  {snapshotView.snapshot.configVersion != null
+                    ? ` · 配置 v${snapshotView.snapshot.configVersion}`
+                    : ''}
+                  {` · 条件：${snapshotView.snapshot.combo.conditions
+                    .map((c) => `${c.pluginId}(${JSON.stringify(c.params)})`)
+                    .join(' + ')}`}
+                </div>
+              ) : null}
+              <div style={{ color: COLORS.textMuted }}>
+                触发日及之前最近 {snapshotView.snapshot.bars.length} 根日线（展示最近 10 根）
+              </div>
+              <table style={{ borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr>
+                    <th style={thTdStyle}>日期</th>
+                    <th style={thTdStyle}>收盘</th>
+                    <th style={thTdStyle}>成交量</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {snapshotView.snapshot.bars.slice(-10).map((b) => (
+                    <tr key={b.date}>
+                      <td style={thTdStyle}>{b.date}</td>
+                      <td style={thTdStyle}>{b.close}</td>
+                      <td style={thTdStyle}>{b.volume}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : null}
+
       <div style={cardStyle} aria-busy={loading}>
         {loading && rows.length === 0 ? (
           <Spinner />
@@ -1343,6 +1472,12 @@ export default function Signals() {
                               {`◆ 综合结论：${g.conclusion.kind === 'sell' ? '卖出' : '买入'}`}
                               {g.conclusion.label ? `（组合：${g.conclusion.label}）` : ''}
                               {g.conclusion.conflict ? '（买卖冲突 ⇒ 卖出优先）' : ''}
+                            </>
+                          ) : comboEvaluation &&
+                            comboEvaluation.combos.length > 0 &&
+                            !comboEvaluation.combos.some((c) => c.matched) ? (
+                            <>
+                              {`◆ 综合结论：无组合结论（${comboEvaluation.trade_date} 已评估 ${comboEvaluation.combos.length} 个组合，均未成立）`}
                             </>
                           ) : (
                             <>◆ 综合结论：无组合结论（未命中组合或组合未启用）</>
