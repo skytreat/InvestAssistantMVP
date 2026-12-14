@@ -251,6 +251,15 @@ export default function Kline() {
   }, [rawBars]);
 
   /**
+   * 「标的意图」序号 —— 裸码解析的两条异步落点路径（URL 同步 effect / `applySymbol` 提交）
+   * 与用户每次键入都推进它；异步回调回来时序号已变即放弃写状态。
+   * 此前两条路径各有守卫（effect 的 `cancelled`、提交的 `applySeqRef`）但互不感知：
+   * 解析在途时用户键入新代码或点新链接，旧结果回来仍会经 `setSymbolInput/setSymbol` 覆盖最新状态
+   * （提交路径甚至会把 URL 写回旧代码）。统一到同一序号后三方互斥。
+   */
+  const symbolIntentSeqRef = useRef(0);
+
+  /**
    * 裸 6 位码解析（用户输代码时不会带 sh/sz/bj 前缀）：查 `/symbols/search` 取精确 code6 命中的带前缀代码。
    * 后端搜索对裸码本就是精确匹配（`symbolDict.ts` 的 code6 分支）⇒ 唯一命中即权威结果，不在前端复制
    * 市场前缀启发式规则（920xxx 北交所等段落靠规则易错）。查不到唯一命中时原样返回裸码 ——
@@ -286,10 +295,12 @@ export default function Kline() {
   useEffect(() => {
     if (!urlSymbol) return;
     let cancelled = false;
+    // 与 applySymbol / 键入共用意图序号：URL 同步本身也是一次新意图，作废在途的旧提交解析
+    const seq = ++symbolIntentSeqRef.current;
     const target = urlSymbol.trim().toLowerCase();
     void (async () => {
       const next = /^\d{6}$/.test(target) ? await resolveBareCode(target) : target;
-      if (cancelled) return;
+      if (cancelled || seq !== symbolIntentSeqRef.current) return;
       setSymbolInput(next);
       setSymbol(next);
     })();
@@ -543,9 +554,6 @@ export default function Kline() {
     [symbol, fq, days, period, loadSeq, rawBars.length],
   );
 
-  /** 提交竞态防护：裸码解析是异步的，连按两次回车/回车后又点加载时只认最后一次提交 */
-  const applySeqRef = useRef(0);
-
   /**
    * 提交标的代码（加载图表 + 写回 URL）。
    * `raw` 供智能搜索选中时直接传入候选代码 —— 此时 `symbolInput` state 尚未更新，
@@ -559,9 +567,10 @@ export default function Kline() {
     async (raw?: string) => {
       const trimmed = (raw ?? symbolInput).trim().toLowerCase();
       if (!trimmed) return;
-      const seq = ++applySeqRef.current;
+      const seq = ++symbolIntentSeqRef.current;
       const next = /^\d{6}$/.test(trimmed) ? await resolveBareCode(trimmed) : trimmed;
-      if (seq !== applySeqRef.current) return; // 已被更新的提交取代
+      // 已有更新的意图（再次提交 / 键入新代码 / 点新链接）取代本次 ⇒ 放弃写状态与 URL
+      if (seq !== symbolIntentSeqRef.current) return;
       // 格式校验（与后端路由正则同口径）：不合法不发请求、不切标的 —— 当前图表原样保留，只在控制行提示。
       // （此前直接提交 → 后端 400 且 load 失败路径清空 bars，好图表被一条输错的代码冲掉）
       if (!/^(sh|sz|bj)\d{6}$/.test(next)) {
@@ -678,7 +687,12 @@ export default function Kline() {
             <SymbolAutocomplete
               id="kline-input-symbol"
               value={symbolInput}
-              onChange={setSymbolInput}
+              onChange={(v) => {
+                // 每次键入都是一次新意图：推进序号，作废在途的裸码解析结果（URL 同步/回车提交），
+                // 防止慢到的旧解析回填覆盖用户正在输入的内容
+                symbolIntentSeqRef.current++;
+                setSymbolInput(v);
+              }}
               onSelect={(opt) => void applySymbol(opt.symbol)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void applySymbol();

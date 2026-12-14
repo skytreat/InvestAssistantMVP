@@ -1184,6 +1184,40 @@ describe('Kline · 代码输入框智能搜索（SymbolAutocomplete）', () => {
     });
   });
 
+  it('裸码解析在途时用户改输入 → 过期解析结果不得覆盖新输入（统一意图序号守卫）', async () => {
+    // q=600000 的解析故意慢 500ms；其余搜索即时返回
+    getMock.mockImplementation(async (url: string, cfg?: { params?: Record<string, unknown> }) => {
+      const u = String(url);
+      if (u.includes('/symbols/search')) {
+        const q = String(cfg?.params?.q ?? '');
+        if (q === '600000') {
+          return new Promise((resolve) => setTimeout(() => resolve(mockResponse(SEARCH_ROWS['600000'])), 500));
+        }
+        return mockResponse(SEARCH_ROWS[q] ?? []);
+      }
+      if (u.includes('/kline')) {
+        return mockResponse(klinePayload(makeBars(30)));
+      }
+      return mockResponse([]);
+    });
+    const user = userEvent.setup();
+    const { default: Kline } = await import('../../src/pages/Kline');
+    renderWithRouter(<Kline />, { initialEntries: ['/kline'] });
+    await waitFor(() => expect(screen.getByTestId('kline-chart-stub')).toBeInTheDocument());
+
+    const input = screen.getByLabelText('代码：');
+    await user.clear(input);
+    await user.type(input, '600000');
+    await user.keyboard('{Enter}'); // applySymbol 开始慢解析（500ms 后返回 sh600000）
+    // 解析在途时改输另一个代码 —— 键入推进意图序号，旧解析回来必须被丢弃
+    await user.clear(input);
+    await user.type(input, '300750');
+    await new Promise((r) => setTimeout(r, 800));
+
+    // 修复前：旧解析完成会 setSymbolInput('sh600000') 覆盖刚输入的 300750
+    expect(input).toHaveValue('300750');
+  });
+
   it('手输格式不合法的代码回车 → 本地提示格式错误、不发 K 线请求、当前图表保留', async () => {
     mockSearchAndKline();
     const user = userEvent.setup();
