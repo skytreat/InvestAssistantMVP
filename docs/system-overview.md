@@ -8,13 +8,13 @@
 
 ## 1. 系统定位与边界
 
-InvestAssistant 是**单人本地使用的 A 股投资辅助系统**（桌面部署，localhost-only）：行情自动更新 → 策略信号 → 手工/券商导入交易记账 → 持仓与收益复盘 → 策略有效性与模拟回测，全链路本地闭环，不做实盘下单、不做分钟线/盘中信号（V4 候选）。
+InvestAssistant 是**单人使用的 A 股投资辅助 Web 系统**：浏览器访问 React SPA 前端，Fastify 后端部署在单台服务器上并仅监听 `127.0.0.1:8080`，启用 HTTPS 时经 Caddy 以域名同域提供 `/api/*` 与静态前端（行情自动更新 → 策略信号 → 手工/券商导入交易记账 → 持仓与收益复盘 → 策略有效性与模拟回测，全链路在部署主机上闭环），不做实盘下单、不做分钟线/盘中信号（V4 候选）。
 
 硬边界（详见 `AGENTS.md`）：
 
 | 维度 | 约束 |
 |---|---|
-| 监听 | Fastify 仅 `127.0.0.1:8080`，CORS 仅允许 localhost；前端纯静态 SPA（Vite dev 5173 或生产静态托管） |
+| 监听与入口 | Fastify 仅绑定 `127.0.0.1:8080`（不直接对外）；CORS 仅放行 Vite 开发源 `127.0.0.1:5173` / `localhost:5173`；生产环境由 Caddy（启用 HTTPS 时）以域名同域托管 SPA 静态产物并反代 `/api/*` 到 Fastify，开发环境前端为 Vite dev 5173 |
 | 数据 | 三库分离：业务库 SQLite（可写、不可重建）、回测/纸面库 SQLite（`backtest.db`）、行情库 DuckDB（Node 只读、tdx2db 写、快照发布） |
 | 行情写入 | 仅 tdx2db Go 二进制（systemd timer 17:00）；Node 进程对 DuckDB 只有 SELECT |
 | 插件沙盒 | 自定义插件仅 `.js`、目录受限、`execute()` 50ms 硬限（不含行情 IO）、禁 eval/网络/文件系统 |
@@ -87,10 +87,10 @@ InvestAssistant 是**单人本地使用的 A 股投资辅助系统**（桌面部
 ```mermaid
 flowchart LR
     subgraph Client["浏览器（单人）"]
-        SPA["React SPA<br/>Vite 静态资源"]
+        SPA["React SPA<br/>Vite build 产物"]
     end
-    subgraph Host["部署主机（systemd 管理）"]
-        Caddy["Caddy<br/>/api 反代 · SPA 兜底"]
+    subgraph Host["服务器主机（OCI 云服务器 · systemd 管理）"]
+        Caddy["Caddy（可选，HTTPS 时）<br/>/api 反代 · SPA 托管兜底"]
         FE["Fastify 后端 :8080<br/>127.0.0.1 only"]
         TDX["tdx2db Go 二进制<br/>17:00 timer"] 
         PUB["quotes-update<br/>flock · 发布 · 回退"]
@@ -156,7 +156,7 @@ flowchart TD
     API -->|"fetch /api/*"| ROUTES
     SVC -.->|"后端引用（dist）"| COREALG
     ENGINE -.->|"类型契约"| COREALG
-    FE2["前端本地算指标副本<br/>与 core golden 逐位一致"] -.-> COREALG
+    FE2["前端浏览器端算指标副本<br/>与 core golden 逐位一致"] -.-> COREALG
 ```
 
 依赖规则：`apps/frontend` **禁止** import `packages/core`（同算法双端一致靠 golden 数据集在 CI 验证）；后端经构建产物 `packages/core/dist` 引用（无 tsconfig paths，改 core 必须先 build）。完整 import 级索引见 [`code-map.md`](./code-map.md)（由 `scripts/scan-imports.mjs` 生成/可复跑）。
@@ -209,8 +209,8 @@ flowchart TD
 ## 6. 配置与运维速查
 
 - **环境变量**（模板 `.env.template`，生产文件 `/opt/invol/IA_Prod/.env.local`）：必填 `JWT_SECRET`；路径类 `SQLITE_DB_PATH`、`DUCKDB_PATH`（serve 快照）、`BACKUP_DIR`；快照模式三件套 `TDX2DB_DBURI`/`QUOTES_SNAPSHOT_MODE=1`/`DUCKDB_GENERATION_FILE`；开关类 `ENABLE_QUOTE_BACKUP`；可选 `TUSHARE_TOKEN`（C11/C12）、`PLUGIN_ALLOWED_PATH`、`WECOM_WEBHOOK_URL` 及告警重试项。
-- **systemd**：`invest-assistant.service`（后端）、`tdx2db.service` + `tdx2db-update.timer`（17:00）、`invest-alert@.service`（进程失败告警）；Caddy 反代 `/api/*`；每日定时 CD（CI 门禁绿后 SSH 部署）。细节见 [`deploy.md`](./deploy.md)。
-- **端口**：后端 8080（可 `PORT` 覆盖）、Vite dev 5173、测试段 51100/51102、51200–51999（见 AGENTS.md）。
+- **systemd**：`invest-assistant.service`（后端）、`tdx2db.service` + `tdx2db-update.timer`（17:00）、`invest-alert@.service`（进程失败告警）；Caddy（可选，启用 HTTPS 域名时同域托管 SPA 并反代 `/api/*`，80→443 跳转）；每日定时 CD（CI 门禁绿后 SSH 部署）。细节见 [`deploy.md`](./deploy.md)。
+- **端口**：后端 8080（可 `PORT` 覆盖，仅绑定 `127.0.0.1`）、Caddy 80（301→HTTPS）/443（启用 HTTPS 时）、Vite dev 5173、测试段 51100/51102、51200–51999（见 AGENTS.md）。
 - **测试基建**：Vitest 2.1.x 三端统一；行情三档（mini/ci/full，见 ADR-008）；前端入口 `npm run test -w @invest/frontend`。
 
 ---
