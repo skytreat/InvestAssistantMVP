@@ -1180,7 +1180,7 @@ V3 **不改插件引擎**（50ms 预算、参数校验、沙箱约束全部沿�
 #### 10.4.5 条件选股范围与底部形态插件（增量，2026-12-14）
 
 扩展 `POST /api/stockscan`（SDD §5.5 既有端点，**向后兼容**）与内置 `filter` 插件目录
-（12 → 14）。范围筛选是**请求级公共过滤**，不进插件 `paramSchema`，插件不感知行业/池子。
+（12 → 15；2026-12-16 新增 `hammer_reversal`）。范围筛选是**请求级公共过滤**，不进插件 `paramSchema`，插件不感知行业/池子。
 
 **选股范围 `scope` 契约**（与 `asset_type` / `exclude_st` / `min_amount` / `market_cap_max` 一律 AND 求交）：
 
@@ -1207,6 +1207,7 @@ V3 **不改插件引擎**（50ms 预算、参数校验、沙箱约束全部沿�
 |---|---|---|---|
 | `bottom_base_surge` 阴跌横盘放量大涨 | pattern | 以大涨日为锚三段连续窗口：①阴跌段累计跌幅 ≤ −15%（20 日）②底部横盘振幅 ≤12%（10 日）且均量 ≥ 阴跌段 1.5× ③最近 5 日内单日涨幅 ≥7% 且量 ≥ 横盘均量 2× 且收在当日振幅上部 15%；一字板默认剔除 | `declineDays=20, minDeclinePct=15, baseDays=10, maxBaseRangePct=12, minBaseVolumeRatio=1.5, surgeWindowDays=5, minSurgePct=7, minSurgeVolumeRatio=2, excludeOneWordSurge=true` |
 | `no_new_low_volume` 不创新低企稳放量（v2，2026-12-15 收紧） | volume | 锚点 = 企稳窗口前 20 日最低价与平均收盘；窗口（10 日）内 low/close 均不低于锚点低点×(1−1%)；最新收盘 ≥ 锚点低点×(1+2%) **且 ≥ 锚点均收×(1+0%)（收复确认）**；最近 5 日内至少一日量 ≥ 窗口前 20 日量**中位数**×2.0 且收红（单日爆点，排除放量阴线） | `stableDays=10, anchorDays=20, tolerancePct=1, minReboundFromAnchorPct=2, minCloseVsAnchorAvgPct=0, requireHigherLows=false, burstWindowDays=5, baselineDays=20, minBurstVolumeRatio=2, requireBurstUpDay=true`。⚠️ v2 全史校准（stride=10）命中仍 458 只/日、超额≈0，**未证明边际，不得宣传为有效策略**（见审计报告附录） |
+| `hammer_reversal` 锤子线反转（2026-12-16 新增） | pattern | 最后一根为锤子线且满足：前 20 日累计跌幅 ≤ −5%（趋势背景）；下影/实体 ≥2、上影/实体 ≤0.5、实体占全幅 ≤35%（相对比率口径，与价格水平无关）；量 ≥ 前窗均量×1.2；可选下影刺破前窗最低价。实体为 0（十字星）不出信号 | `lookbackDays=20, minPriorDeclinePct=5, minLowerShadowRatio=2, maxUpperShadowRatio=0.5, maxEntityRangePct=35, minVolumeRatio=1.2, requireNewLow=false`。⚠️ 默认参数为经验起点，**未校准、不作有效性主张**（与吞没插件并存：吞没是双根包含关系，本插件是单根影线形态） |
 
 两插件跨字段校验：`days` 须覆盖三段/锚点所需窗口（否则预取不足静默漏选）；`recentVolumeDays ≤ stableDays`。
 共用原子（区间振幅、均量/中位量、相邻涨幅、一字板判定）在引擎内单点实现，禁止复制分叉。

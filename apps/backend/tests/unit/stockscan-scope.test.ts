@@ -381,3 +381,107 @@ describe('no_new_low_volume (v2 爆点+收复)', () => {
     ).toThrow();
   });
 });
+
+// ---------------------------------------------------------------------------
+// hammer_reversal（锤子线）
+// ---------------------------------------------------------------------------
+
+/** 黄金形态：基准1根(20) + 下跌20根(19.6→12.0) + 锤子线(实体0.3,下影1.0,量1500) */
+function goldenHammerBars(): DailyKline[] {
+  const bars: DailyKline[] = [bar(0, 20)];
+  for (let i = 0; i < 20; i++) bars.push(bar(1 + i, 19.6 - 0.4 * i)); // →12.0，量1000
+  bars.push(bar(21, 10.3, { open: 10.0, high: 10.4, low: 9.0, volume: 1500 }));
+  return bars;
+}
+
+describe('hammer_reversal', () => {
+  const plugin = builtin('hammer_reversal');
+
+  it('下跌背景 + 长下影小实体放量 → BUY 且 metrics 含影线比率', async () => {
+    const signals = await plugin.execute(ctxOf({ sh600000: goldenHammerBars() }), {
+      symbol: 'sh600000',
+      ...defaultParams('hammer_reversal'),
+    });
+    const list = Array.isArray(signals) ? signals : [signals];
+    expect(list).toHaveLength(1);
+    expect(list[0].signalType).toBe('BUY');
+    expect(list[0].metrics?.lowerShadowRatio).toBeGreaterThanOrEqual(2);
+    expect(list[0].metrics?.priorDeclinePct).toBeLessThanOrEqual(-5);
+  });
+
+  it('下影不足 / 上影过长 → 不命中', async () => {
+    const shortLower = goldenHammerBars();
+    shortLower[21] = { ...shortLower[21], low: 9.7 }; // 下影0.3/实体0.3=1 < 2
+    const s1 = await plugin.execute(ctxOf({ sh600000: shortLower }), {
+      symbol: 'sh600000',
+      ...defaultParams('hammer_reversal'),
+    });
+    expect(Array.isArray(s1) ? s1 : [s1]).toHaveLength(0);
+
+    const longUpper = goldenHammerBars();
+    longUpper[21] = { ...longUpper[21], high: 11.0 }; // 上影0.7 > 实体0.3×0.5
+    const s2 = await plugin.execute(ctxOf({ sh600000: longUpper }), {
+      symbol: 'sh600000',
+      ...defaultParams('hammer_reversal'),
+    });
+    expect(Array.isArray(s2) ? s2 : [s2]).toHaveLength(0);
+  });
+
+  it('无下跌背景（前窗仅 −1.5%）→ 不命中；量能不足 → 不命中，关量能门槛后命中', async () => {
+    const flat = goldenHammerBars();
+    for (let i = 0; i < 20; i++) flat[1 + i] = bar(1 + i, 19.9 - 0.01 * i); // →19.71
+    const s1 = await plugin.execute(ctxOf({ sh600000: flat }), {
+      symbol: 'sh600000',
+      ...defaultParams('hammer_reversal'),
+    });
+    expect(Array.isArray(s1) ? s1 : [s1]).toHaveLength(0);
+
+    const lowVol = goldenHammerBars();
+    lowVol[21] = { ...lowVol[21], volume: 1000 }; // 量比1.0 < 1.2
+    const s2 = await plugin.execute(ctxOf({ sh600000: lowVol }), {
+      symbol: 'sh600000',
+      ...defaultParams('hammer_reversal'),
+    });
+    expect(Array.isArray(s2) ? s2 : [s2]).toHaveLength(0);
+    const s3 = await plugin.execute(ctxOf({ sh600000: lowVol }), {
+      symbol: 'sh600000',
+      ...defaultParams('hammer_reversal', { minVolumeRatio: 0 }),
+    });
+    expect(Array.isArray(s3) ? s3 : [s3]).toHaveLength(1);
+  });
+
+  it('实体占比超限（放宽下影门槛后单独触发）→ 不命中', async () => {
+    const bars = goldenHammerBars();
+    bars[21] = bar(21, 11.0, { open: 10.0, high: 11.1, low: 9.0, volume: 1500 }); // 实体1.0/全幅2.1≈48%
+    const signals = await plugin.execute(ctxOf({ sh600000: bars }), {
+      symbol: 'sh600000',
+      ...defaultParams('hammer_reversal', { minLowerShadowRatio: 0.5 }),
+    });
+    expect(Array.isArray(signals) ? signals : [signals]).toHaveLength(0);
+  });
+
+  it('requireNewLow：下影未刺破前窗最低价时不开、默认关时命中', async () => {
+    const bars = goldenHammerBars();
+    bars[5] = { ...bars[5], low: 10.5 }; // 前窗埋一个深低点
+    bars[21] = bar(21, 12.5, { open: 12.2, high: 12.6, low: 11.0, volume: 1500 }); // 下影1.2/实体0.3=4，但11.0>10.5 非新低
+    const off = await plugin.execute(ctxOf({ sh600000: bars }), {
+      symbol: 'sh600000',
+      ...defaultParams('hammer_reversal'),
+    });
+    expect(Array.isArray(off) ? off : [off]).toHaveLength(1);
+    const on = await plugin.execute(ctxOf({ sh600000: bars }), {
+      symbol: 'sh600000',
+      ...defaultParams('hammer_reversal', { requireNewLow: true }),
+    });
+    expect(Array.isArray(on) ? on : [on]).toHaveLength(0);
+  });
+
+  it('样本不足 → 不命中；跨字段 days 不足 → PluginParamError', async () => {
+    const signals = await plugin.execute(ctxOf({ sh600000: goldenHammerBars().slice(0, 10) }), {
+      symbol: 'sh600000',
+      ...defaultParams('hammer_reversal'),
+    });
+    expect(Array.isArray(signals) ? signals : [signals]).toHaveLength(0);
+    expect(() => validatePluginParams(plugin, defaultParams('hammer_reversal', { lookbackDays: 60, days: 30 }))).toThrow();
+  });
+});

@@ -1427,6 +1427,135 @@ export const builtinPlugins: Plugin[] = [
     },
   }),
 
+  // ---------- 锤子线反转（filter：下跌趋势末端的止跌形态） ----------
+  /*
+   * 判据全部用**相对比率**（下影/实体、上影/实体、实体/全幅），与价格水平无关，
+   * 回应「影线倍数在不同价位/波动下漂移」的经典质疑；且强制下跌趋势背景 +
+   * 放量确认，脱离背景的锤子线只是随机影线：
+   *  - 背景：锤子线前 lookbackDays 根累计跌幅 ≤ −minPriorDeclinePct；
+   *  - 形态：下影 ≥ 实体×minLowerShadowRatio（默认 2），上影 ≤ 实体×maxUpperShadowRatio
+   *    （默认 0.5），实体占全幅 ≤ maxEntityRangePct（默认 35%）；实体为 0 / 全幅为 0 不出信号；
+   *  - 量能：锤子线量 ≥ 前窗均量×minVolumeRatio（默认 1.2；设 0 关闭但均量为 0 时仍不出）；
+   *  - 可选：requireNewLow=true 时要求锤子线下影刺破前窗最低价（探底回升）。
+   * 锤子线为最后一根 K 线的形态（filter 选股今日扫描）。默认参数为经验起点，待全史校准。
+   */
+  definePlugin({
+    id: 'hammer_reversal',
+    name: '锤子线反转',
+    version: '1.0.0',
+    author: 'invest-core',
+    period: 'daily',
+    category: 'filter',
+    subCategory: 'pattern',
+    complexity: 'simple',
+    description:
+      '筛选下跌趋势末端出现长下影、小实体锤子线且放量确认的标的（影线比率为相对口径，前复权）',
+    paramSchema: [
+      ...FILTER_SYMBOL_FIELDS,
+      { key: 'lookbackDays', label: '趋势回溯天数', type: 'integer', default: 20, min: 5, max: 60 },
+      { key: 'minPriorDeclinePct', label: '前窗累计跌幅下限(%)', type: 'number', default: 5, min: 1, max: 30 },
+      { key: 'minLowerShadowRatio', label: '下影/实体下限', type: 'number', default: 2, min: 0.5, max: 5 },
+      { key: 'maxUpperShadowRatio', label: '上影/实体上限', type: 'number', default: 0.5, min: 0, max: 3 },
+      { key: 'maxEntityRangePct', label: '实体占全幅上限(%)', type: 'number', default: 35, min: 5, max: 80 },
+      { key: 'minVolumeRatio', label: '放量确认倍数(0=不要求)', type: 'number', default: 1.2, min: 0, max: 5 },
+      { key: 'requireNewLow', label: '要求下影刺破前窗最低价', type: 'boolean', default: false },
+      { key: 'days', label: '回溯天数', type: 'integer', default: 120, min: 30, max: 365 },
+      { key: 'limit', label: '候选返回上限', type: 'integer', default: 50, min: 1, max: 500 },
+    ],
+    validateCrossFields(params) {
+      const need = (params.lookbackDays as number) + 2;
+      if (typeof params.days === 'number' && params.days < need) {
+        throw new PluginParamError(
+          'hammer_reversal',
+          'days',
+          `回溯天数须 ≥ 趋势回溯+2（当前需 ≥ ${need}，days=${params.days}）`,
+        );
+      }
+    },
+    async execute(ctx, params) {
+      const lookbackDays = params.lookbackDays as number;
+      const minPriorDeclinePct = params.minPriorDeclinePct as number;
+      const minLowerShadowRatio = params.minLowerShadowRatio as number;
+      const maxUpperShadowRatio = params.maxUpperShadowRatio as number;
+      const maxEntityRangePct = params.maxEntityRangePct as number;
+      const minVolumeRatio = params.minVolumeRatio as number;
+      const requireNewLow = params.requireNewLow === true;
+      const days = params.days as number;
+      const limit = params.limit as number;
+
+      const symbols = parseFilterSymbols(params);
+      if (symbols.length === 0) return [];
+
+      const klineMap =
+        symbols.length > 1
+          ? await ctx.batchGetDailyKlines(symbols, days)
+          : new Map<string, DailyKline[]>([[symbols[0], await ctx.getDailyKlines(symbols[0], days)]]);
+
+      const signals: PluginSignal[] = [];
+      for (const symbol of symbols) {
+        const klines = klineMap.get(symbol) ?? [];
+        const n = klines.length;
+        if (n < lookbackDays + 2) continue;
+
+        const hammer = klines[n - 1];
+        const prevSeg = klines.slice(n - 1 - lookbackDays, n - 1);
+        const baselineIdx = n - 2 - lookbackDays;
+        const baselineClose = baselineIdx >= 0 ? klines[baselineIdx].close : prevSeg[0].close;
+        if (!(baselineClose > 0)) continue;
+        const priorDeclinePct = ((klines[n - 2].close - baselineClose) / baselineClose) * 100;
+        if (!(priorDeclinePct <= -minPriorDeclinePct)) continue;
+
+        const entity = Math.abs(hammer.close - hammer.open);
+        const range = hammer.high - hammer.low;
+        if (!(entity > 0) || !(range > 0)) continue;
+        const lowerShadow = Math.min(hammer.open, hammer.close) - hammer.low;
+        const upperShadow = hammer.high - Math.max(hammer.open, hammer.close);
+        if (lowerShadow < 0 || upperShadow < 0) continue;
+        const lowerRatio = lowerShadow / entity;
+        if (!(lowerRatio >= minLowerShadowRatio)) continue;
+        if (!(upperShadow <= entity * maxUpperShadowRatio)) continue;
+        const entityRangePct = (entity / range) * 100;
+        if (!(entityRangePct <= maxEntityRangePct)) continue;
+
+        if (requireNewLow) {
+          const priorMinLow = Math.min(...prevSeg.map((k) => k.low));
+          if (!(hammer.low <= priorMinLow)) continue;
+        }
+
+        const avgVolume = avgVolumeOf(prevSeg);
+        if (!(avgVolume > 0)) continue;
+        const volumeRatio = hammer.volume / avgVolume;
+        if (!(volumeRatio >= minVolumeRatio)) continue;
+
+        const shadowScore = Math.min(1, lowerRatio / ((minLowerShadowRatio || 1) * 2));
+        const declineScore = Math.min(1, Math.abs(priorDeclinePct) / ((minPriorDeclinePct || 1) * 2));
+        const volScore = minVolumeRatio > 0 ? Math.min(1, volumeRatio / (minVolumeRatio * 2)) : 0.5;
+        const strength = Math.min(
+          1,
+          Math.max(0.1, (shadowScore + declineScore + volScore) / 3),
+        );
+        signals.push({
+          symbol,
+          signalType: 'BUY',
+          strength,
+          pluginId: 'hammer_reversal',
+          timestamp: new Date().toISOString(),
+          metrics: {
+            close: hammer.close,
+            lowerShadowRatio: lowerRatio,
+            entityRangePct,
+            priorDeclinePct,
+            volumeRatio,
+          },
+          detail: `前${lookbackDays}日下跌${priorDeclinePct.toFixed(1)}%后锤子线：下影/实体${lowerRatio.toFixed(2)}（≥${minLowerShadowRatio}），实体占全幅${entityRangePct.toFixed(0)}%，量比${volumeRatio.toFixed(2)}`,
+        });
+      }
+
+      signals.sort((a, b) => (b.strength ?? 0) - (a.strength ?? 0));
+      return signals.slice(0, limit);
+    },
+  }),
+
   // ---------- 吞没反转（V3 六分类的 pattern 代表） ----------
   /*
    * ## 为什么选「吞没」而不是锤子线 / 缺口
