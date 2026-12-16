@@ -1205,8 +1205,8 @@ V3 **不改插件引擎**（50ms 预算、参数校验、沙箱约束全部沿�
 
 | id | 子类 | 判据要点 | 默认参数（起点） |
 |---|---|---|---|
-| `bottom_base_surge` 阴跌横盘放量大涨 | pattern | 以大涨日为锚三段连续窗口：①阴跌段累计跌幅 ≤ −15%（20 日）②底部横盘振幅 ≤12%（10 日）且均量 ≥ 阴跌段 1.5× ③最近 5 日内单日涨幅 ≥7% 且量 ≥ 横盘均量 2× 且收在当日振幅上部 15%；一字板默认剔除 | `declineDays=20, minDeclinePct=15, baseDays=10, maxBaseRangePct=12, minBaseVolumeRatio=1.5, surgeWindowDays=5, minSurgePct=7, minSurgeVolumeRatio=2, excludeOneWordSurge=true` |
-| `no_new_low_volume` 不创新低企稳放量（v2，2026-12-15 收紧） | volume | 锚点 = 企稳窗口前 20 日最低价与平均收盘；窗口（10 日）内 low/close 均不低于锚点低点×(1−1%)；最新收盘 ≥ 锚点低点×(1+2%) **且 ≥ 锚点均收×(1+0%)（收复确认）**；最近 5 日内至少一日量 ≥ 窗口前 20 日量**中位数**×2.0 且收红（单日爆点，排除放量阴线） | `stableDays=10, anchorDays=20, tolerancePct=1, minReboundFromAnchorPct=2, minCloseVsAnchorAvgPct=0, requireHigherLows=false, burstWindowDays=5, baselineDays=20, minBurstVolumeRatio=2, requireBurstUpDay=true`。⚠️ v2 全史校准（stride=10）命中仍 458 只/日、超额≈0，**未证明边际，不得宣传为有效策略**（见审计报告附录） |
+| `bottom_base_surge` 阴跌横盘放量大涨 | pattern | 以大涨日为锚三段连续窗口：①阴跌段累计跌幅 ≤ −25%（100 日，2026-12-16 owner 改默认）②底部横盘振幅 ≤12%（15 日）且均量 ≥ 阴跌段 1.5× ③最近 5 日内单日涨幅 ≥7% 且量 ≥ 横盘均量 2× 且收在当日振幅上部 15%；一字板默认剔除。⚠️ `days` 默认 250（路由按日历日预取，120 日历日仅 ≈82 根交易日，不足 126 根判据需求） | `declineDays=100, minDeclinePct=25, baseDays=15, maxBaseRangePct=12, minBaseVolumeRatio=1.5, surgeWindowDays=5, minSurgePct=7, minSurgeVolumeRatio=2, excludeOneWordSurge=true, days=250`。新默认全史校准（stride=5，n=31）t5 超额 −1.80%，样本内差于旧默认（+1.33%，n=29），均未过门槛，保留与否待 owner 定夺（见审计报告） |
+| `no_new_low_volume` 不创新低企稳放量（v2，2026-12-15 收紧；默认窗口 2026-12-16 调整） | volume | 锚点 = 企稳窗口前 25 日最低价与平均收盘；窗口（12 日）内 low/close 均不低于锚点低点×(1−1%)；最新收盘 ≥ 锚点低点×(1+2%) **且 ≥ 锚点均收×(1+0%)（收复确认）**；最近 5 日内至少一日量 ≥ 窗口前 20 日量**中位数**×2.0 且收红（单日爆点，排除放量阴线） | `stableDays=12, anchorDays=25, tolerancePct=1, minReboundFromAnchorPct=2, minCloseVsAnchorAvgPct=0, requireHigherLows=false, burstWindowDays=5, baselineDays=20, minBurstVolumeRatio=2, requireBurstUpDay=true`。⚠️ 全史校准（stride=10）命中仍 ≈457 只/日、超额≈0（锚点 20/25/30、窗口 10/12/15 邻档无差异），**未证明边际，不得宣传为有效策略**（见审计报告附录） |
 
 两插件跨字段校验：`days` 须覆盖三段/锚点所需窗口（否则预取不足静默漏选）；`recentVolumeDays ≤ stableDays`。
 共用原子（区间振幅、均量/中位量、相邻涨幅、一字板判定）在引擎内单点实现，禁止复制分叉。

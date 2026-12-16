@@ -190,17 +190,15 @@ function defaultParams(id: string, patch: Record<string, unknown> = {}): Record<
 // bottom_base_surge
 // ---------------------------------------------------------------------------
 
-/** 黄金形态：基准1根(20) + 阴跌20根(19.8→16.0) + 横盘10根(~16.0,放量) + 大涨1根(17.5,放量) */
+/** 黄金形态（新默认）：基准1根(20) + 阴跌100根(19.75→14.5) + 横盘15根(~14.5,放量) + 大涨1根(15.8,放量) */
 function goldenBottomBars(): DailyKline[] {
   const bars: DailyKline[] = [bar(0, 20)];
-  for (let i = 0; i < 20; i++) bars.push(bar(1 + i, 19.8 - 0.2 * i)); // 19.8 → 16.0，量1000
-  for (let i = 0; i < 10; i++) {
-    const close = i % 2 === 0 ? 15.9 : 16.3;
-    bars.push(bar(21 + i, close, { volume: 1800, high: 16.6, low: 15.6 }));
+  for (let i = 0; i < 100; i++) bars.push(bar(1 + i, 19.75 - (5.25 * i) / 99)); // →14.5，量1000
+  for (let i = 0; i < 15; i++) {
+    const close = i % 2 === 0 ? 14.4 : 14.7;
+    bars.push(bar(101 + i, close, { volume: 1800, high: 15.0, low: 14.2 }));
   }
-  bars.push(
-    bar(31, 17.5, { open: 16.2, high: 17.6, low: 16.1, volume: 4000 }),
-  );
+  bars.push(bar(116, 15.8, { open: 14.7, high: 15.9, low: 14.6, volume: 4000 }));
   return bars;
 }
 
@@ -215,7 +213,7 @@ describe('bottom_base_surge', () => {
     const list = Array.isArray(signals) ? signals : [signals];
     expect(list).toHaveLength(1);
     expect(list[0].signalType).toBe('BUY');
-    expect(list[0].metrics?.declinePct).toBeLessThanOrEqual(-15);
+    expect(list[0].metrics?.declinePct).toBeLessThanOrEqual(-25);
     expect(list[0].metrics?.baseRangePct).toBeLessThanOrEqual(12);
     expect(list[0].metrics?.surgePct).toBeGreaterThanOrEqual(7);
     expect(list[0].metrics?.surgeDaysAgo).toBe(0);
@@ -223,7 +221,7 @@ describe('bottom_base_surge', () => {
 
   it('横盘振幅超限 → 不命中', async () => {
     const bars = goldenBottomBars();
-    bars[25] = { ...bars[25], high: 20 }; // 横盘段内一根冲高拉大振幅
+    bars[110] = { ...bars[110], high: 20 }; // 横盘段内一根冲高拉大振幅
     const signals = await plugin.execute(ctxOf({ sh600000: bars }), {
       symbol: 'sh600000',
       ...defaultParams('bottom_base_surge'),
@@ -233,8 +231,7 @@ describe('bottom_base_surge', () => {
 
   it('阴跌幅不足（-5%）→ 不命中', async () => {
     const bars = goldenBottomBars();
-    for (let i = 0; i < 20; i++) bars[1 + i] = bar(1 + i, 19.8 - 0.05 * i); // →18.85
-    bars[31] = bar(31, 17.5, { open: 16.2, high: 17.6, low: 16.1, volume: 4000 });
+    for (let i = 0; i < 100; i++) bars[1 + i] = bar(1 + i, 19.8 - 0.01 * i); // →18.81（−6%）
     const signals = await plugin.execute(ctxOf({ sh600000: bars }), {
       symbol: 'sh600000',
       ...defaultParams('bottom_base_surge'),
@@ -244,7 +241,7 @@ describe('bottom_base_surge', () => {
 
   it('大涨日量能不足 → 不命中；一字板默认剔除、关闭剔除后命中', async () => {
     const lowVol = goldenBottomBars();
-    lowVol[31] = { ...lowVol[31], volume: 2600 }; // 2600/1800=1.44 < 2
+    lowVol[116] = { ...lowVol[116], volume: 2600 }; // 2600/1800=1.44 < 2
     const s1 = await plugin.execute(ctxOf({ sh600000: lowVol }), {
       symbol: 'sh600000',
       ...defaultParams('bottom_base_surge'),
@@ -252,7 +249,7 @@ describe('bottom_base_surge', () => {
     expect(Array.isArray(s1) ? s1 : [s1]).toHaveLength(0);
 
     const oneWord = goldenBottomBars();
-    oneWord[31] = bar(31, 17.5, { open: 17.5, high: 17.5, low: 17.5, volume: 4000 });
+    oneWord[116] = bar(116, 15.8, { open: 15.8, high: 15.8, low: 15.8, volume: 4000 });
     const s2 = await plugin.execute(ctxOf({ sh600000: oneWord }), {
       symbol: 'sh600000',
       ...defaultParams('bottom_base_surge'),
@@ -280,16 +277,16 @@ describe('bottom_base_surge', () => {
 // ---------------------------------------------------------------------------
 
 /**
- * v2 黄金形态：基期/锚点30根(12→10.0,锚点低9.8,锚点均收≈10.66,量1000)
- * + 企稳10根(收盘≈10.8~11.0,收复锚点均收) ，末根单日爆点量2600(2.6×基期中位数)。
+ * v2 黄金形态（新默认锚点25/企稳12）：基期40根(12→10.0,锚点低9.8,锚点均收≈10.62,量1000)
+ * + 企稳12根(收盘≈10.9~11.2,收复锚点均收)，末根单日爆点量2600(2.6×基期中位数)。
  */
 function goldenStableBars(): DailyKline[] {
   const bars: DailyKline[] = [];
-  for (let i = 0; i < 30; i++) bars.push(bar(i, 12 - (2 * i) / 29, { low: 12 - (2 * i) / 29 - 0.2 }));
-  for (let i = 0; i < 10; i++) {
-    const close = i === 9 ? 11.0 : 10.8 + (i % 3) * 0.05;
-    const volume = i === 9 ? 2600 : i >= 7 ? 2000 : 1000;
-    bars.push(bar(30 + i, close, { low: close - 0.15, high: close + 0.15, volume }));
+  for (let i = 0; i < 40; i++) bars.push(bar(i, 12 - (2 * i) / 39, { low: 12 - (2 * i) / 39 - 0.2 }));
+  for (let i = 0; i < 12; i++) {
+    const close = i === 11 ? 11.2 : 10.9 + (i % 3) * 0.05;
+    const volume = i === 11 ? 2600 : i >= 9 ? 2000 : 1000;
+    bars.push(bar(40 + i, close, { low: close - 0.15, high: close + 0.15, volume }));
   }
   return bars;
 }
@@ -312,7 +309,7 @@ describe('no_new_low_volume (v2 爆点+收复)', () => {
 
   it('企稳窗口内刺破锚点容忍线 → 不命中', async () => {
     const bars = goldenStableBars();
-    bars[35] = { ...bars[35], low: 9.5 }; // 锚点9.8 × (1-1%) = 9.702，9.5 破位
+    bars[45] = { ...bars[45], low: 9.5 }; // 锚点9.8 × (1-1%) = 9.702，9.5 破位
     const signals = await plugin.execute(ctxOf({ sh600000: bars }), {
       symbol: 'sh600000',
       ...defaultParams('no_new_low_volume'),
@@ -322,7 +319,7 @@ describe('no_new_low_volume (v2 爆点+收复)', () => {
 
   it('收盘未收复锚点均价 → 不命中（即便距锚点低点已 +5%）', async () => {
     const bars = goldenStableBars();
-    bars[39] = bar(39, 10.3, { low: 10.15, high: 10.45, volume: 2600 }); // 锚点均收≈10.66，10.3 在下方
+    bars[51] = bar(51, 10.3, { low: 10.15, high: 10.45, volume: 2600 }); // 锚点均收≈10.62，10.3 在下方
     const signals = await plugin.execute(ctxOf({ sh600000: bars }), {
       symbol: 'sh600000',
       ...defaultParams('no_new_low_volume'),
@@ -332,7 +329,7 @@ describe('no_new_low_volume (v2 爆点+收复)', () => {
 
   it('爆点倍数不足 → 不命中；唯一爆点为放量阴线时默认剔除、关 requireBurstUpDay 后命中', async () => {
     const lowBurst = goldenStableBars();
-    for (let i = 35; i < 40; i++) lowBurst[i] = { ...lowBurst[i], volume: 1800 }; // 1.8× < 2
+    for (let i = 47; i < 52; i++) lowBurst[i] = { ...lowBurst[i], volume: 1800 }; // 1.8× < 2
     const s1 = await plugin.execute(ctxOf({ sh600000: lowBurst }), {
       symbol: 'sh600000',
       ...defaultParams('no_new_low_volume'),
@@ -340,8 +337,8 @@ describe('no_new_low_volume (v2 爆点+收复)', () => {
     expect(Array.isArray(s1) ? s1 : [s1]).toHaveLength(0);
 
     const downBurst = goldenStableBars();
-    for (let i = 35; i < 39; i++) downBurst[i] = { ...downBurst[i], volume: 1200 };
-    downBurst[39] = { ...downBurst[39], open: downBurst[39].close + 0.4, volume: 2600 }; // 收<开
+    for (let i = 47; i < 51; i++) downBurst[i] = { ...downBurst[i], volume: 1200 };
+    downBurst[51] = { ...downBurst[51], open: downBurst[51].close + 0.4, volume: 2600 }; // 收<开
     const s2 = await plugin.execute(ctxOf({ sh600000: downBurst }), {
       symbol: 'sh600000',
       ...defaultParams('no_new_low_volume'),
@@ -356,9 +353,9 @@ describe('no_new_low_volume (v2 爆点+收复)', () => {
 
   it('requireHigherLows：低点后半低于前半时不开、默认关时照常命中', async () => {
     const bars = goldenStableBars();
-    // 企稳段低点逐根下移（10.65→10.38，均在容忍线 9.702 上方）：后半最低 < 前半最低
-    for (let i = 0; i < 10; i++) {
-      bars[30 + i] = { ...bars[30 + i], low: 10.65 - 0.03 * i };
+    // 企稳段低点逐根下移（10.65→10.32，均在容忍线 9.702 上方）：后半最低 < 前半最低
+    for (let i = 0; i < 12; i++) {
+      bars[40 + i] = { ...bars[40 + i], low: 10.65 - 0.03 * i };
     }
     const off = await plugin.execute(ctxOf({ sh600000: bars }), {
       symbol: 'sh600000',

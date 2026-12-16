@@ -1129,16 +1129,17 @@ export const builtinPlugins: Plugin[] = [
       '筛选「阴跌 N 日 → 底部横盘放量 → 最近 M 日放量大涨」三段形态的标的（涨幅为前复权收盘口径）',
     paramSchema: [
       ...FILTER_SYMBOL_FIELDS,
-      { key: 'declineDays', label: '阴跌段天数', type: 'integer', default: 20, min: 5, max: 60 },
-      { key: 'minDeclinePct', label: '阴跌累计跌幅下限(%)', type: 'number', default: 15, min: 1, max: 60 },
-      { key: 'baseDays', label: '横盘段天数', type: 'integer', default: 10, min: 3, max: 40 },
+      { key: 'declineDays', label: '阴跌段天数', type: 'integer', default: 100, min: 5, max: 120 },
+      { key: 'minDeclinePct', label: '阴跌累计跌幅下限(%)', type: 'number', default: 25, min: 1, max: 60 },
+      { key: 'baseDays', label: '横盘段天数', type: 'integer', default: 15, min: 3, max: 40 },
       { key: 'maxBaseRangePct', label: '横盘振幅上限(%)', type: 'number', default: 12, min: 1, max: 50 },
       { key: 'minBaseVolumeRatio', label: '横盘放量倍数(相对阴跌段均量)', type: 'number', default: 1.5, min: 0.5, max: 10 },
       { key: 'surgeWindowDays', label: '大涨回溯天数', type: 'integer', default: 5, min: 1, max: 20 },
       { key: 'minSurgePct', label: '大涨单日涨幅下限(%)', type: 'number', default: 7, min: 1, max: 30 },
       { key: 'minSurgeVolumeRatio', label: '大涨量比下限(相对横盘均量)', type: 'number', default: 2, min: 0.5, max: 10 },
       { key: 'excludeOneWordSurge', label: '剔除一字板大涨', type: 'boolean', default: true },
-      { key: 'days', label: '回溯天数', type: 'integer', default: 120, min: 30, max: 365 },
+      // days 默认 250：100 日阴跌需 ≥126 根交易日 K 线，路由按日历日预取时 120 日历日仅 ≈82 根交易日 → 必须放宽
+      { key: 'days', label: '回溯天数', type: 'integer', default: 250, min: 30, max: 365 },
       { key: 'limit', label: '候选返回上限', type: 'integer', default: 50, min: 1, max: 500 },
     ],
     validateCrossFields(params) {
@@ -1296,8 +1297,8 @@ export const builtinPlugins: Plugin[] = [
       '筛选不创新低企稳、收盘收复锚点均价且最近出现单日放量爆点的标的（v2 收紧定义）',
     paramSchema: [
       ...FILTER_SYMBOL_FIELDS,
-      { key: 'stableDays', label: '企稳窗口(最近N日)', type: 'integer', default: 10, min: 3, max: 60 },
-      { key: 'anchorDays', label: '锚点回溯天数', type: 'integer', default: 20, min: 5, max: 120 },
+      { key: 'stableDays', label: '企稳窗口(最近N日)', type: 'integer', default: 12, min: 3, max: 60 },
+      { key: 'anchorDays', label: '锚点回溯天数', type: 'integer', default: 25, min: 5, max: 120 },
       { key: 'tolerancePct', label: '不创新低容忍(%)', type: 'number', default: 1, min: 0, max: 10 },
       { key: 'minReboundFromAnchorPct', label: '收盘距锚点低点下限(%)', type: 'number', default: 2, min: 0, max: 30 },
       { key: 'requireHigherLows', label: '要求后半窗口低点不低于前半', type: 'boolean', default: false },
