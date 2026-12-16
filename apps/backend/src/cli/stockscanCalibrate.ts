@@ -80,10 +80,7 @@ function buildTrials(): TrialSpec[] {
   };
 
   add('bottom_base_surge', 'baseline(现行默认)', {});
-  // 新默认：阴跌100日/跌幅25%/横盘15日；邻档验证深度与时长敏感性
-  oneDim('bottom_base_surge', 'declineDays', [60]);
-  oneDim('bottom_base_surge', 'minDeclinePct', [15, 35]);
-  oneDim('bottom_base_surge', 'baseDays', [10, 20]);
+  oneDim('bottom_base_surge', 'minDeclinePct', [10, 20]);
   oneDim('bottom_base_surge', 'maxBaseRangePct', [10, 16]);
   oneDim('bottom_base_surge', 'minBaseVolumeRatio', [2]);
   oneDim('bottom_base_surge', 'minSurgePct', [5, 9]);
@@ -95,9 +92,7 @@ function buildTrials(): TrialSpec[] {
   oneDim('no_new_low_volume', 'minCloseVsAnchorAvgPct', [-3, 2]);
   oneDim('no_new_low_volume', 'minReboundFromAnchorPct', [4]);
   oneDim('no_new_low_volume', 'tolerancePct', [2]);
-  // 新默认：锚点25日/企稳12日；邻档 20/30 与 10/15
-  oneDim('no_new_low_volume', 'anchorDays', [20, 30]);
-  oneDim('no_new_low_volume', 'stableDays', [10, 15]);
+  oneDim('no_new_low_volume', 'stableDays', [15]);
   oneDim('no_new_low_volume', 'requireHigherLows', [true]);
   return trials;
 }
