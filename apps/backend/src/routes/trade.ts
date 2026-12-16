@@ -836,13 +836,24 @@ export async function registerTradeRoutes(app: FastifyInstance) {
       }));
 
       // T89a：summary 是**顶层**字段（前端 Dashboard.tsx 读 `res.data.summary`）
+      const unrealizedPnl = withWeight.reduce((s, p) => s + (p.unrealizedPnl ?? 0), 0);
+      const realizedPnl = withWeight.reduce((s, p) => s + p.realizedPnL, 0);
+      // 累计现金分红（core cashReceived 逐标的汇总；与 assetStat.getTotalDividends
+      // 同口径：dividend 行 price×quantity，bonus/transfer 的 price 恒 0 不贡献）。
+      const cashReceived = withWeight.reduce((s, p) => s + (p.cashReceived ?? 0), 0);
       return reply.send(
         ok(withWeight, {
           summary: {
             totalMarketValue,
             totalCostBasis: withWeight.reduce((s, p) => s + p.totalCostBasis, 0),
-            unrealizedPnl: withWeight.reduce((s, p) => s + (p.unrealizedPnl ?? 0), 0),
-            realizedPnl: withWeight.reduce((s, p) => s + p.realizedPnL, 0),
+            unrealizedPnl,
+            realizedPnl,
+            // 🔴 真总盈亏（2026-12-14 仪表盘复盘新增）：已实现价差 + 当前持仓浮盈（价格口径）
+            //    + 累计现金分红 —— 三腿齐全才配叫「总盈亏」。原「总盈亏」字段实为价格口径
+            //    未实现盈亏（不含已实现与分红），已在前端改名「持仓浮盈」。
+            //    口径注：无现价的持仓 unrealizedPnl 为 null 按 0 计（与 unrealizedPnl 既有口径一致）。
+            cashReceived,
+            totalPnl: realizedPnl + unrealizedPnl + cashReceived,
             priceDate,
             positionCount: withWeight.length,
           },

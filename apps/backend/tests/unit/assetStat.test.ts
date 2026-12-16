@@ -8,7 +8,7 @@
  *   - 价格下跌 + 有分红 → actualYield > priceYield（分红补差）
  *   - 价格不变 + 有分红 → priceYield≈0, actualYield>0
  *   - 多标持仓 → 合计市值/成本正确
- *   - batchGetDaily 返回空 → close=0 兜底
+ *   - batchGetDaily 返回空 + 无前向可填收盘 → 抛错且不写快照（拒绝按 0 市值静默估值）
  *   - 纯分红用户（无买卖）→ 只写分红收益
  *   - 加仓后成本正确（移动加权）
  */
@@ -24,26 +24,29 @@ process.env.SQLITE_DB_PATH = TEST_DB;
 
 // mock marketData（assetStat 内部调 batchGetDaily 取当日收盘价；
 // backfill 调 fetchAssetClasses + batchGetDailyRangeByView 取区间 qfq 日线）
-const { batchGetDailyMock, fetchAssetClassesMock, batchGetDailyRangeByViewMock } = vi.hoisted(() => ({
-  batchGetDailyMock:
-    vi.fn<(symbols: string[], date: string, period?: string) => Promise<Map<string, { close: number }>>>(),
-  fetchAssetClassesMock: vi.fn<() => Promise<Map<string, string>>>(),
-  batchGetDailyRangeByViewMock:
-    vi.fn<
-      (
-        byView: Map<string, string[]>,
-        from: string,
-        to: string,
-      ) => Promise<Map<string, Array<{ date: string; close: number }>>>
-    >(),
-}));
+const { batchGetDailyMock, batchGetLatestCloseMock, fetchAssetClassesMock, batchGetDailyRangeByViewMock } =
+  vi.hoisted(() => ({
+    batchGetDailyMock:
+      vi.fn<(symbols: string[], date: string, period?: string) => Promise<Map<string, { close: number }>>>(),
+    batchGetLatestCloseMock:
+      vi.fn<(symbols: string[]) => Promise<Map<string, { date: string; close: number }>>>(),
+    fetchAssetClassesMock: vi.fn<() => Promise<Map<string, string>>>(),
+    batchGetDailyRangeByViewMock:
+      vi.fn<
+        (
+          byView: Map<string, string[]>,
+          from: string,
+          to: string,
+        ) => Promise<Map<string, Array<{ date: string; close: number }>>>
+      >(),
+  }));
 
 vi.mock('../../src/services/marketData.js', () => ({
   batchGetDaily: batchGetDailyMock,
   getDailyBySymbol: vi.fn(),
   getDailyRange: vi.fn(),
   batchGetDailyRange: vi.fn(),
-  batchGetLatestClose: vi.fn(),
+  batchGetLatestClose: batchGetLatestCloseMock,
   fetchAssetClasses: fetchAssetClassesMock,
   batchGetDailyRangeByView: batchGetDailyRangeByViewMock,
   isTradingDay: vi.fn(),
@@ -139,6 +142,7 @@ function resetState(): void {
     db.exec('DELETE FROM user_trade_record');
     db.exec('DELETE FROM user_asset_stat');
     db.exec('DELETE FROM user_asset_rel');
+    db.exec('DELETE FROM asset_class');
     db.exec('DELETE FROM user_account');
   } catch {
     /* 首次运行表可能尚未建好 */
@@ -146,6 +150,8 @@ function resetState(): void {
   vi.restoreAllMocks();
   batchGetDailyMock.mockReset();
   batchGetDailyMock.mockResolvedValue(new Map());
+  batchGetLatestCloseMock.mockReset();
+  batchGetLatestCloseMock.mockResolvedValue(new Map());
 }
 
 describe('assetStat — insertAssetStatSnapshots', () => {
@@ -262,18 +268,56 @@ describe('assetStat — insertAssetStatSnapshots', () => {
     expect(snap.total_assets_actual_yield).toBeCloseTo(expectedActualYield, 6);
   });
 
-  it('batchGetDaily 返回空 Map（DuckDB 无数据）→ close=0 兜底', async () => {
+  it('batchGetDaily 返回空 Map 且无前向收盘 → 抛错且不写快照（拒绝 close=0 静默估值）', async () => {
     const userId = seedUser('no_data');
     seedTrade(userId, 'sh600000', 'buy', 100, 10, 1, '2026-09-01');
     batchGetDailyMock.mockResolvedValue(new Map());
+    batchGetLatestCloseMock.mockResolvedValue(new Map());
+
+    await expect(insertAssetStatSnapshots(TRADE_DATE)).rejects.toThrow('无可用收盘价');
+    // 没有写下任何假快照（旧行为会写出 total_profit_price=-1001 的错误快照）
+    expect(readSnapshot(userId, TRADE_DATE)).toBeUndefined();
+  });
+
+  it('当日缺价但有 ≤快照日的最近收盘 → 前向填充估值并写快照', async () => {
+    const userId = seedUser('ffill_user');
+    seedTrade(userId, 'sh600000', 'buy', 100, 10, 1, '2026-09-01'); // cost=1001
+    batchGetDailyMock.mockResolvedValue(new Map());
+    batchGetLatestCloseMock.mockResolvedValue(new Map([['sh600000', { date: '2026-10-14', close: 11 }]]));
 
     await insertAssetStatSnapshots(TRADE_DATE);
     const snap = readSnapshot(userId, TRADE_DATE)!;
+    // 前向填充价 11（10-14 收盘）→ MV=1100，priceProfit=99
+    expect(snap.total_profit_price).toBeCloseTo(99, 4);
+  });
 
-    const costBasis = 100 * 10 + 1; // 1001
-    const priceProfit = -costBasis; // close=0 → marketValue=0 → -1001
-    expect(snap.total_profit_price).toBeCloseTo(priceProfit, 4);
-    expect(snap.total_assets_price_yield).toBeCloseTo(priceProfit / costBasis, 6); // -1
+  it('最近收盘日期晚于快照日 → 不采未来价，抛错不写快照', async () => {
+    const userId = seedUser('future_price');
+    seedTrade(userId, 'sh600000', 'buy', 100, 10, 1, '2026-09-01');
+    batchGetDailyMock.mockResolvedValue(new Map());
+    batchGetLatestCloseMock.mockResolvedValue(
+      new Map([['sh600000', { date: '2026-10-16', close: 11 }]]), // 晚于 TRADE_DATE='2026-10-15'
+    );
+
+    await expect(insertAssetStatSnapshots(TRADE_DATE)).rejects.toThrow('无可用收盘价');
+    expect(readSnapshot(userId, TRADE_DATE)).toBeUndefined();
+  });
+
+  it('现金类标的无 K 线 → 按成本中性估值（该腿盈亏 0），不阻断快照', async () => {
+    const userId = seedUser('cash_user');
+    seedTrade(userId, 'sh511880', 'buy', 100, 100, 0, '2026-09-01'); // cost=10000
+    ConfigStore.getInstance()
+      .db.prepare(
+        `INSERT INTO asset_class (symbol, asset_class, rule_hit, source) VALUES (?, 'cash', 'manual_test', 'manual')`,
+      )
+      .run('sh511880');
+    batchGetDailyMock.mockResolvedValue(new Map());
+    batchGetLatestCloseMock.mockResolvedValue(new Map());
+
+    await insertAssetStatSnapshots(TRADE_DATE);
+    const snap = readSnapshot(userId, TRADE_DATE)!;
+    expect(snap.total_profit_price).toBeCloseTo(0, 4);
+    expect(snap.total_profit_actual).toBeCloseTo(0, 4);
   });
 
   it('纯分红用户（无买卖记录）→ 只写分红收益', async () => {

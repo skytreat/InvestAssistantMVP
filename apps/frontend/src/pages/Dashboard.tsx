@@ -67,6 +67,10 @@ interface PositionSummary {
   totalCostBasis: number;
   unrealizedPnl: number;
   realizedPnl: number;
+  /** 累计现金分红（后端汇总；旧响应缺省时按 0 推导总盈亏）*/
+  cashReceived?: number;
+  /** 真总盈亏 = 已实现 + 持仓浮盈（价格口径）+ 累计分红（后端计算，优先于前端推导）*/
+  totalPnl?: number;
   priceDate: string | null;
   positionCount: number;
 }
@@ -698,6 +702,15 @@ export default function Dashboard() {
     });
   }, [filteredPositions, sortKey, sortDirection]);
 
+  /**
+   * 真总盈亏（已实现 + 持仓浮盈价格口径 + 累计分红）——后端 summary.totalPnl 优先，
+   * 旧响应无该字段时前端按三分量推导（cashReceived 缺省按 0）。
+   */
+  const totalPnlValue: number | null = posSummary
+    ? (posSummary.totalPnl ??
+      (posSummary.realizedPnl ?? 0) + (posSummary.unrealizedPnl ?? 0) + (posSummary.cashReceived ?? 0))
+    : null;
+
   /** Top 5 的日期来源说明（F3：用户要能看出「这不是今天，而是哪一天」）*/
   const sigDateSourceLabel =
     sigDateSource === 'signal'
@@ -784,6 +797,24 @@ export default function Dashboard() {
                           fontSize: 30,
                           fontWeight: 'bold',
                           color:
+                            totalPnlValue === null
+                              ? COLORS.neutral
+                              : totalPnlValue >= 0
+                                ? COLORS.textSuccess
+                                : COLORS.danger,
+                        }}
+                      >
+                        {totalPnlValue !== null && totalPnlValue >= 0 ? '+' : ''}
+                        {fmt(totalPnlValue)}
+                      </div>
+                      <div style={{ fontSize: TYPO.smallSize, color: COLORS.neutral }}>总盈亏</div>
+                    </div>
+                    <div>
+                      <div
+                        style={{
+                          fontSize: 30,
+                          fontWeight: 'bold',
+                          color:
                             (caliber === 'price' ? stat.total_profit_price : stat.total_profit_actual) >= 0
                               ? COLORS.textSuccess
                               : COLORS.danger,
@@ -794,7 +825,7 @@ export default function Dashboard() {
                           : ''}
                         {fmt(caliber === 'price' ? stat.total_profit_price : stat.total_profit_actual)}
                       </div>
-                      <div style={{ fontSize: TYPO.smallSize, color: COLORS.neutral }}>总盈亏</div>
+                      <div style={{ fontSize: TYPO.smallSize, color: COLORS.neutral }}>持仓浮盈</div>
                     </div>
                     <div>
                       <div
@@ -841,6 +872,9 @@ export default function Dashboard() {
                     {caliber === 'price'
                       ? '价格口径：纯价格涨跌，不含分红送转'
                       : '实际口径：含分红等现金流，反映真实收益'}
+                    {
+                      ' · 总盈亏 = 已实现盈亏 + 持仓浮盈（价格口径计） + 累计分红 · 持仓浮盈/总收益率随口径切换'
+                    }
                   </div>
                 </>
               ) : (
