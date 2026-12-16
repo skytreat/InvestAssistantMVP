@@ -15,7 +15,15 @@ import {
   type PluginSignal,
 } from '../services/pluginEngine.js';
 import { resolveLatestQuoteDate, batchGetDailyRangeByView } from '../services/marketData.js';
-import { loadIndustryOptions } from '../services/portfolioRisk.js';
+import {
+  loadIndustryOptions,
+  loadBlockOptions,
+  validateBlockCodes,
+  isScanBlockType,
+  type ScanBlockType,
+} from '../services/portfolioRisk.js';
+import { ConfigStore } from '../config/configStore.js';
+import { calcAllPositions } from '../services/positionCalculator.js';
 import { writeSystemLog, withSystemLogBuffer } from '../services/logger.js';
 import { ok, fail } from '../lib/envelope.js';
 import { defaultMessage } from '../lib/errorMessages.js';
@@ -100,15 +108,51 @@ export interface StockScanResult {
   score: number;
   signalType: PluginSignal['signalType'];
   details?: string;
+  /** 插件指标明细（`PluginSignal.metrics` 透传；无指标时为 undefined） */
+  metrics?: Record<string, number>;
   pluginId: string;
 }
+
+/**
+ * 选股范围类型（请求级公共过滤，不进插件参数 —— 插件无权知道行业/池子）：
+ * - `all`：全市场（现有默认行为）
+ * - `blocks`：指定板块集合（多行业 = `tdx_research` 多选；概念/风格/地区同机制）
+ * - `watch` / `candidate` / `holdings`：我的池子（自选 / 候选池 / 净持仓 >0）
+ * - `symbols`：自定义标的清单
+ *
+ * 与 `asset_type` / `exclude_st` / `min_amount` / `market_cap_max` 一律 AND 求交。
+ */
+export type ScanScopeType = 'all' | 'blocks' | 'watch' | 'candidate' | 'holdings' | 'symbols';
+
+export const SCAN_SCOPE_TYPES: readonly ScanScopeType[] = [
+  'all',
+  'blocks',
+  'watch',
+  'candidate',
+  'holdings',
+  'symbols',
+];
+
+/** 自定义标的清单单次上限（防误传全库清单拖垮预取） */
+export const MAX_SCOPE_SYMBOLS = 500;
 
 /** 生效的公共过滤条件（回显给调用方，便于前端确认实际口径） */
 export interface AppliedScanFilters {
   assetType: ScanAssetType;
   excludeSt: boolean;
-  /** null = 未按板块过滤。MVP 为「板块口径」（见 buildPoolQuery 注释） */
+  /**
+   * @deprecated 用 `industryCodes` 代替；恒等于 `industryCodes[0] ?? null`（向后兼容回显）。
+   * null = 未按板块过滤。MVP 为「板块口径」（见 buildPoolQuery 注释）
+   */
   industryCode: string | null;
+  /** 生效的板块代码集合（多行业/多板块；空数组 = 未按板块过滤） */
+  industryCodes?: string[];
+  /** 板块代码所属类型（默认 `tdx_research`）；`industryCodes` 非空时有意义 */
+  blockType?: ScanBlockType;
+  /** 生效的选股范围类型（回显） */
+  scopeType?: ScanScopeType;
+  /** 解析后的标的清单（undefined/null = 未限制标的范围） */
+  scopeSymbols?: string[] | null;
   /** 单位：亿元；null = 未过滤 */
   marketCapMaxYi: number | null;
   minAmount: number;
@@ -193,8 +237,31 @@ interface ParsedBody {
   max_results?: number;
   asset_type?: ScanAssetType;
   exclude_st?: boolean;
+  /** @deprecated 用 `industry_codes` / `scope` 代替；与新字段同时传时取并集 */
   industry_code?: string;
+  /** 多行业板块代码（`tdx_research` L1） */
+  industry_codes?: unknown;
   market_cap_max?: number;
+  /**
+   * 选股范围（请求级）：
+   * `{type:'all'}` | `{type:'blocks', block_type?, codes[]}` |
+   * `{type:'watch'|'candidate'|'holdings'}` | `{type:'symbols', symbols[]}`
+   */
+  scope?: unknown;
+}
+
+/** 标的代码格式（系统内统一 `sh|sz|bj` + 6 位数字） */
+const SCOPE_SYMBOL_RE = /^(sh|sz|bj)\d{6}$/;
+
+/** 把未知值归一为「非空字符串代码数组」：非数组/含非字符串 → null（调用方据此 400） */
+function toCodeArray(v: unknown): string[] | null {
+  if (!Array.isArray(v)) return null;
+  const out: string[] = [];
+  for (const item of v) {
+    if (typeof item !== 'string' || item.trim().length === 0) return null;
+    out.push(item.trim());
+  }
+  return out;
 }
 
 /**
@@ -230,10 +297,73 @@ export function parseScanFilters(body: ParsedBody):
     marketCapMaxYi = raw;
   }
 
-  const industryCode =
-    typeof body.industry_code === 'string' && body.industry_code.trim().length > 0
-      ? body.industry_code.trim()
-      : null;
+  // ── 板块范围：`industry_code`（旧单值，兼容）∪ `industry_codes` ∪ `scope.blocks.codes` ──
+  const legacyCodes: string[] = [];
+  if (typeof body.industry_code === 'string' && body.industry_code.trim().length > 0) {
+    legacyCodes.push(body.industry_code.trim());
+  } else if (
+    body.industry_code !== undefined &&
+    body.industry_code !== null &&
+    typeof body.industry_code !== 'string'
+  ) {
+    // 空白字符串按「未传」处理（T55 既有语义）；非字符串类型才 400
+    return { ok: false, message: 'industry_code 必须是 string' };
+  }
+  if (body.industry_codes !== undefined && body.industry_codes !== null) {
+    const codes = toCodeArray(body.industry_codes);
+    if (codes === null) return { ok: false, message: 'industry_codes 必须是 string[]' };
+    legacyCodes.push(...codes);
+  }
+
+  // ── 选股范围 `scope`（请求级；与板块代码、标的池一律 AND 求交，见 SDD_v3 增量契约）──
+  let scopeType: ScanScopeType = 'all';
+  let blockType: ScanBlockType = 'tdx_research';
+  let scopeSymbols: string[] | null = null;
+  const blockCodes: string[] = [...legacyCodes];
+
+  if (body.scope !== undefined && body.scope !== null) {
+    if (typeof body.scope !== 'object' || Array.isArray(body.scope)) {
+      return { ok: false, message: 'scope 必须是对象' };
+    }
+    const scope = body.scope as Record<string, unknown>;
+    const t = scope.type;
+    if (typeof t !== 'string' || !(SCAN_SCOPE_TYPES as readonly string[]).includes(t)) {
+      return { ok: false, message: `scope.type 只能是 ${SCAN_SCOPE_TYPES.join(' / ')}` };
+    }
+    scopeType = t as ScanScopeType;
+
+    if (scopeType === 'blocks') {
+      if (scope.block_type !== undefined && scope.block_type !== null) {
+        if (!isScanBlockType(scope.block_type)) {
+          return { ok: false, message: 'scope.block_type 只能是 tdx_research / concept / style / region' };
+        }
+        blockType = scope.block_type;
+      }
+      const codes = toCodeArray(scope.codes);
+      if (codes === null || codes.length === 0) {
+        return { ok: false, message: 'scope(codes) 必须是非空 string[]（板块代码列表）' };
+      }
+      blockCodes.push(...codes);
+    } else if (scopeType === 'symbols') {
+      const raw = toCodeArray(scope.symbols);
+      if (raw === null || raw.length === 0) {
+        return { ok: false, message: 'scope(symbols) 必须是非空 string[]（标的代码列表）' };
+      }
+      const normalized = raw.map((s) => s.toLowerCase());
+      const invalid = normalized.filter((s) => !SCOPE_SYMBOL_RE.test(s));
+      if (invalid.length > 0) {
+        return { ok: false, message: `scope.symbols 含非法标的代码（须为 sh/sz/bj+6位数字）：${invalid.join(', ')}` };
+      }
+      scopeSymbols = [...new Set(normalized)];
+      if (scopeSymbols.length > MAX_SCOPE_SYMBOLS) {
+        return { ok: false, message: `scope.symbols 去重后不得超过 ${MAX_SCOPE_SYMBOLS} 只` };
+      }
+    }
+    // watch / candidate / holdings：标的清单由路由处理器按 JWT 用户解析（此处仅定类型）
+  }
+
+  const industryCodes = [...new Set(blockCodes)];
+  const industryCode = industryCodes[0] ?? null;
 
   const minAmount =
     Number.isFinite(body.min_amount) && (body.min_amount ?? 0) > 0
@@ -246,7 +376,21 @@ export function parseScanFilters(body: ParsedBody):
     Math.max(1, Math.floor(Number.isFinite(body.max_results) ? (body.max_results as number) : 100)),
   );
 
-  return { ok: true, value: { assetType, excludeSt, industryCode, marketCapMaxYi, minAmount, maxResults } };
+  return {
+    ok: true,
+    value: {
+      assetType,
+      excludeSt,
+      industryCode,
+      industryCodes,
+      blockType,
+      scopeType,
+      scopeSymbols,
+      marketCapMaxYi,
+      minAmount,
+      maxResults,
+    },
+  };
 }
 
 /**
@@ -326,11 +470,23 @@ export function buildPoolQuery(
       conditions.push(`COALESCE(n.name, '') NOT LIKE 'ST%'`, `COALESCE(n.name, '') NOT LIKE '*ST%'`);
     }
 
-    if (filters.industryCode !== null) {
+    // 板块范围：多行业/多板块 = block_code IN (...)（代码已在路由层按 block_type 校验存在性）
+    const blockCodes =
+      filters.industryCodes && filters.industryCodes.length > 0
+        ? filters.industryCodes
+        : filters.industryCode !== null
+          ? [filters.industryCode]
+          : [];
+    if (blockCodes.length > 0) {
       conditions.push(
         `EXISTS (SELECT 1 FROM raw_tdx_blocks_member bm
-                 WHERE bm.stock_symbol = k.symbol AND bm.block_code = ${bind(filters.industryCode)})`,
+                 WHERE bm.stock_symbol = k.symbol AND bm.block_code IN (${blockCodes.map((c) => bind(c)).join(', ')}))`,
       );
+    }
+
+    // 标的范围（我的池子/自定义清单解析结果）与其他公共过滤一律 AND 求交
+    if (filters.scopeSymbols && filters.scopeSymbols.length > 0) {
+      conditions.push(`k.symbol IN (${filters.scopeSymbols.map((s) => bind(s)).join(', ')})`);
     }
 
     // 🔴 2026-10-21：市值上限**没传**时**不 JOIN raw_basic_daily**（实测省 ~120ms）
@@ -422,8 +578,16 @@ export async function loadCandidateDaily(
  *     -- T55 公共过滤 --
  *     asset_type?: 'stock'|'etf'|'all',  // 默认 stock
  *     exclude_st?: boolean,     // 默认 false（SDD §3.3 声称的 is_st 列实测不存在，按名称前缀判定）
- *     industry_code?: string,   // tdx_research L1 block_code（取自 /api/stockscan/industries，非法值 400）
- *     market_cap_max?: number,  // 总市值上限，单位「亿元」
+  *     industry_code?: string,   // @deprecated 单值；tdx_research L1 block_code（非法值 400）
+  *     industry_codes?: string[],// 多行业 block_code 数组（与 industry_code 取并集）
+  *     scope?: {type:'all'} | {type:'blocks', block_type?, codes[]}
+  *          | {type:'watch'|'candidate'|'holdings'}   // 我的池子（按 JWT 用户解析，空池 400）
+  *          | {type:'symbols', symbols[]}             // 自定义清单（去重 ≤500，格式校验）
+  *     market_cap_max?: number,  // 总市值上限，单位「亿元」
+  *   }
+  *
+  * 响应 `data.filters` 回显生效口径（含 industryCodes / scopeType / scopeSymbols）；
+  * 每条结果带插件 `metrics`（形态证据）。范围与公共过滤一律 AND 求交。
  *   }
  *
  * 流程：
@@ -463,21 +627,61 @@ export async function registerStockScanRoutes(app: FastifyInstance) {
       }
       const { maxResults, ...filters } = parsed.value;
 
-      // industry_code 必须是「tdx_research L1 行业」的 block_code ——
-      // 概念/风格/地区板块也在这两张表里，直接放行会得到“看似成功但口径错误”的结果。
-      if (filters.industryCode !== null) {
-        const industries = await loadIndustryOptions();
-        if (!industries.some((i) => i.code === filters.industryCode)) {
+      // 板块代码必须是指定 block_type 的真实板块（行业须 L1）——
+      // 概念/风格/地区板块也在这两张表里，类型不符直接放行会得到“看似成功但口径错误”的结果。
+      const blockCodes = filters.industryCodes ?? [];
+      if (blockCodes.length > 0) {
+        const bt = filters.blockType ?? 'tdx_research';
+        const valid = await validateBlockCodes(blockCodes, bt);
+        if (!valid) {
           return reply
             .code(400)
             .send(
               fail(
                 400,
                 'PARAM_INVALID',
-                `industry_code 无效（只接受 tdx_research L1 行业）：${filters.industryCode}`,
+                `板块代码无效（block_type=${bt}${bt === 'tdx_research' ? ' L1 行业' : ''}）：${blockCodes.join(', ')}`,
               ),
             );
         }
+      }
+
+      // 我的池子（watch/candidate/holdings）：按 JWT 用户解析标的清单。
+      // 🔴 空池/无用户一律 400，绝不回落全市场（静默回落 = 扫错范围还看不出来）。
+      if (filters.scopeType === 'watch' || filters.scopeType === 'candidate' || filters.scopeType === 'holdings') {
+        const authUser = (request as typeof request & { user?: { sub?: number | string } }).user;
+        const userId = Number(authUser?.sub ?? 0);
+        if (!Number.isInteger(userId) || userId <= 0) {
+          return reply
+            .code(400)
+            .send(fail(400, 'PARAM_INVALID', `scope=${filters.scopeType} 需要登录用户（JWT）`));
+        }
+        let poolSymbols: string[];
+        if (filters.scopeType === 'holdings') {
+          // 持仓口径与 /api/positions、信号域同源：core 移动加权净持仓 > 0
+          poolSymbols = calcAllPositions(userId)
+            .filter((p) => p.totalQuantity > 0)
+            .map((p) => p.asset_code);
+        } else {
+          const relType = filters.scopeType; // 'watch' | 'candidate'
+          poolSymbols = (
+            ConfigStore.getInstance()
+              .db.prepare(
+                `SELECT DISTINCT asset_code FROM user_asset_rel
+                  WHERE user_id = ? AND rel_type = ? AND is_deleted = 0`,
+              )
+              .all(userId, relType) as Array<{ asset_code: string }>
+          )
+            .map((r) => r.asset_code)
+            .filter((s): s is string => typeof s === 'string' && s.length > 0);
+        }
+        poolSymbols = [...new Set(poolSymbols)];
+        if (poolSymbols.length === 0) {
+          return reply
+            .code(400)
+            .send(fail(400, 'PARAM_INVALID', `标的池为空（scope=${filters.scopeType}）：请先维护对应池子`));
+        }
+        filters.scopeSymbols = poolSymbols;
       }
 
       const userParams: Record<string, unknown> = body.params ?? {};
@@ -614,6 +818,7 @@ export async function registerStockScanRoutes(app: FastifyInstance) {
                 score: sig.strength ?? 0,
                 signalType: sig.signalType,
                 details: sig.detail,
+                metrics: sig.metrics,
                 pluginId: plugin.id,
               });
             }
@@ -677,5 +882,16 @@ export async function registerStockScanRoutes(app: FastifyInstance) {
   // GET /api/stockscan/industries — 行业过滤选项（tdx_research L1；空数组 = 数据源不可用）
   app.get('/api/stockscan/industries', async (_request, reply) => {
     reply.send(ok(await loadIndustryOptions()));
+  });
+
+  // GET /api/stockscan/blocks?block_type=concept — 板块过滤选项（多选板块用；行业 = tdx_research）
+  app.get('/api/stockscan/blocks', async (request, reply) => {
+    const bt = (request.query as { block_type?: unknown } | undefined)?.block_type;
+    if (!isScanBlockType(bt)) {
+      return reply
+        .code(400)
+        .send(fail(400, 'PARAM_INVALID', 'block_type 只能是 tdx_research / concept / style / region'));
+    }
+    reply.send(ok(await loadBlockOptions(bt)));
   });
 }

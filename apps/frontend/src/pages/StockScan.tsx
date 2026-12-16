@@ -48,7 +48,7 @@ import {
  * | 排除 ST | `exclude_st` | boolean |
  * | 最低成交额 | `min_amount` | **后端口径是「元」**（`raw_kline_daily.amount` 单位为元）|
  * | 总市值上限 | `market_cap_max` | 亿元（后端 `market_cap_max * 1e8` 与 `totalmv` 比较）|
- * | 行业 | `industry_code` | tdx_research **L1** 板块（`/api/stockscan/industries`） |
+ * | 选股范围 | `scope` | all / blocks(多行业·多板块) / watch·candidate·holdings / symbols |
  *
  * ⚠️ **成交额单位换算**：界面用「万元」（用户友好），后端 `min_amount` 比的是**元**
  *    （`buildPoolQuery` 里 `k.amount >= ?`，`amount` 存元）。
@@ -88,11 +88,32 @@ interface PluginInfo {
   paramSchema?: ParamField[];
 }
 
-/** 行业过滤选项（`GET /api/stockscan/industries`，tdx_research L1 板块） */
-interface IndustryOption {
+/** 板块过滤选项（`GET /api/stockscan/blocks`；行业 = tdx_research L1） */
+interface BlockOption {
   code: string;
   name: string;
+  blockType?: string;
 }
+
+/** 选股范围（请求级 `scope`，与后端 `ScanScopeType` 对应；行业/板块统一走 blocks） */
+type ScopeKind = 'all' | 'industry' | 'blocks' | 'watch' | 'candidate' | 'holdings' | 'symbols';
+
+const SCOPE_OPTIONS: ReadonlyArray<{ value: ScopeKind; label: string }> = [
+  { value: 'all', label: '全市场' },
+  { value: 'industry', label: '行业（多选）' },
+  { value: 'blocks', label: '板块（多选）' },
+  { value: 'watch', label: '我的自选' },
+  { value: 'candidate', label: '我的候选池' },
+  { value: 'holdings', label: '我的持仓' },
+  { value: 'symbols', label: '指定标的' },
+];
+
+/** 板块类型（后端白名单 `SCAN_BLOCK_TYPES`；行业固定 tdx_research） */
+const BLOCK_TYPE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'concept', label: '概念' },
+  { value: 'style', label: '风格' },
+  { value: 'region', label: '地区' },
+];
 
 /** 一条选股结果（后端 `StockScanResult`） */
 interface ScanResult {
@@ -108,6 +129,8 @@ interface ScanResult {
   score: number;
   signalType: 'BUY' | 'SELL' | 'HOLD' | 'ALERT';
   details?: string;
+  /** 插件指标明细（后端透传 `PluginSignal.metrics`） */
+  metrics?: Record<string, number>;
   pluginId: string;
 }
 
@@ -116,6 +139,9 @@ interface AppliedFilters {
   assetType?: 'stock' | 'etf' | 'all';
   excludeSt?: boolean;
   industryCode?: string | null;
+  industryCodes?: string[];
+  scopeType?: string;
+  scopeSymbols?: string[] | null;
   marketCapMaxYi?: number | null;
   minAmount?: number;
 }
@@ -171,6 +197,14 @@ function formatClose(close: number | null | undefined): string {
   return close.toFixed(2);
 }
 
+/** 插件指标明细 → 紧凑文本（`details` 缺失时兜底展示） */
+function formatMetrics(metrics: Record<string, number> | undefined): string {
+  if (!metrics) return '-';
+  const entries = Object.entries(metrics);
+  if (entries.length === 0) return '-';
+  return entries.map(([k, v]) => `${k}=${typeof v === 'number' ? v.toFixed(2) : String(v)}`).join(' ');
+}
+
 /** 涨跌幅格式化（带正负号） */
 function formatChangePct(pct: number | null | undefined): string {
   if (typeof pct !== 'number' || !Number.isFinite(pct)) return '--';
@@ -193,10 +227,16 @@ export default function StockScan() {
   const [minAmountWan, setMinAmountWan] = useState<number>(0);
   /** 总市值上限（亿元，空 = 不过滤） */
   const [marketCapMaxYi, setMarketCapMaxYi] = useState<string>('');
-  /** 行业过滤选项（tdx_research L1；空列表 = 数据源不可用，控件禁用） */
-  const [industryOptions, setIndustryOptions] = useState<IndustryOption[]>([]);
-  /** 当前行业（block_code；'' = 不过滤） */
-  const [industryCode, setIndustryCode] = useState<string>('');
+  /** 选股范围：全市场 / 行业(多选) / 板块(多选) / 我的池子 / 指定标的 */
+  const [scopeKind, setScopeKind] = useState<ScopeKind>('all');
+  /** 板块类型（仅「板块」范围用；行业固定 tdx_research） */
+  const [blockType, setBlockType] = useState<string>('concept');
+  /** 当前类型下的板块选项（空列表 = 数据源不可用，控件禁用并显式提示） */
+  const [blockOptions, setBlockOptions] = useState<BlockOption[]>([]);
+  /** 已选板块代码（行业多选 / 板块多选共用） */
+  const [selectedBlockCodes, setSelectedBlockCodes] = useState<ReadonlySet<string>>(new Set<string>());
+  /** 指定标的清单原文（逗号/空白分隔，提交时解析） */
+  const [customSymbols, setCustomSymbols] = useState<string>('');
 
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<ScanResult[]>([]);
@@ -253,14 +293,48 @@ export default function StockScan() {
       })
       .catch(() => setErrorMsg('加载插件列表失败'));
 
-    // 行业选项（tdx_research L1）；加载失败/板块表缺失 → 空列表 → 控件禁用 + 显式文案
-    api
-      .get('/stockscan/industries')
-      .then((res) => {
-        setIndustryOptions(((res.data?.data ?? []) as IndustryOption[]).filter((i) => i?.code));
-      })
-      .catch(() => setIndustryOptions([]));
   }, []);
+
+  /** 行业固定 tdx_research；板块范围用用户选的类型 */
+  const effectiveBlockType = scopeKind === 'industry' ? 'tdx_research' : blockType;
+  const scopeNeedsBlocks = scopeKind === 'industry' || scopeKind === 'blocks';
+
+  // 板块选项按类型加载；加载失败/板块表缺失 → 空列表 → 控件禁用 + 显式文案（不静默清空）
+  useEffect(() => {
+    if (!scopeNeedsBlocks) return;
+    let cancelled = false;
+    api
+      .get(`/stockscan/blocks?block_type=${effectiveBlockType}`)
+      .then((res) => {
+        if (cancelled) return;
+        setBlockOptions(((res.data?.data ?? []) as BlockOption[]).filter((i) => i?.code));
+      })
+      .catch(() => {
+        if (!cancelled) setBlockOptions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scopeNeedsBlocks, effectiveBlockType]);
+
+  const toggleBlockCode = (code: string) => {
+    setSelectedBlockCodes((prev) => {
+      const next = new Set(prev);
+      if (next.has(code)) next.delete(code);
+      else next.add(code);
+      return next;
+    });
+  };
+
+  const handleScopeChange = (v: ScopeKind) => {
+    setScopeKind(v);
+    setErrorMsg('');
+  };
+
+  const handleBlockTypeChange = (v: string) => {
+    setBlockType(v);
+    setSelectedBlockCodes(new Set<string>());
+  };
 
   /** 切换插件：重置参数为新插件的默认值 */
   const handlePluginChange = (pluginId: string) => {
@@ -364,6 +438,32 @@ export default function StockScan() {
     const payloadParams = buildParams();
     if (payloadParams === null) return;
 
+    // ── 范围校验：选了范围就必须给得出标的集合，绝不静默回落全市场 ──
+    let scope: Record<string, unknown> | undefined;
+    if (scopeKind === 'industry' || scopeKind === 'blocks') {
+      if (selectedBlockCodes.size === 0) {
+        setErrorMsg(scopeKind === 'industry' ? '请至少选择一个行业' : '请至少选择一个板块');
+        return;
+      }
+      scope = {
+        type: 'blocks',
+        block_type: effectiveBlockType,
+        codes: Array.from(selectedBlockCodes),
+      };
+    } else if (scopeKind === 'watch' || scopeKind === 'candidate' || scopeKind === 'holdings') {
+      scope = { type: scopeKind };
+    } else if (scopeKind === 'symbols') {
+      const symbols = customSymbols
+        .split(/[\s,;，；]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (symbols.length === 0) {
+        setErrorMsg('请填写指定标的代码（sh/sz/bj + 6 位数字，逗号分隔）');
+        return;
+      }
+      scope = { type: 'symbols', symbols };
+    }
+
     setLoading(true);
     try {
       const res = await api.post('/stockscan', {
@@ -377,8 +477,8 @@ export default function StockScan() {
         asset_type: assetType,
         exclude_st: excludeSt,
         ...(marketCapMaxYi.trim() !== '' ? { market_cap_max: Number(marketCapMaxYi) } : {}),
-        // 行业：只提交后端 L1 列表里的 block_code（未选择 / 数据源不可用时不带该字段）
-        ...(industryCode ? { industry_code: industryCode } : {}),
+        // 选股范围（全市场时不带 scope，后端默认 type=all）
+        ...(scope ? { scope } : {}),
       });
       if (isOkEnvelope(res.data) && res.data?.data) {
         setResults((res.data.data.results ?? []) as ScanResult[]);
@@ -643,35 +743,120 @@ export default function StockScan() {
           <span style={hintStyle}>按总市值过滤，单位：亿元，留空表示不过滤</span>
         </div>
 
-        {/* F-S1 · 行业（数据源不可用 → 禁用 + 显式文案；可用时选 L1 行业）*/}
+        {/* F-S1 · 选股范围（全市场 / 行业多选 / 板块多选 / 我的池子 / 指定标的，与公共过滤 AND 求交）*/}
         <div style={rowStyle}>
-          <label htmlFor="stockscan-industry" style={labelStyle}>
-            行业：
+          <label htmlFor="stockscan-scope" style={labelStyle}>
+            选股范围：
           </label>
           <select
-            id="stockscan-industry"
+            id="stockscan-scope"
             style={controlStyle}
-            disabled={industryOptions.length === 0}
-            value={industryCode}
-            onChange={(e) => setIndustryCode(e.target.value)}
+            value={scopeKind}
+            onChange={(e) => handleScopeChange(e.target.value as ScopeKind)}
           >
-            <option value="">全部</option>
-            {industryOptions.map((i) => (
-              <option key={i.code} value={i.code}>
-                {i.name}
+            {SCOPE_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
               </option>
             ))}
           </select>
-          {/*
-            ⚠️ 颜色用 `COLORS.textWarning`（深琥珀 #92400e，白底对比度 7.09:1 ≥ 4.5:1）
-               而不是 `COLORS.warning`（#d97706 是饱和图形档，对比度 3.19:1）——
-               后者会被真浏览器 axe 判为 color-contrast 违规（serious）。
-               （Wave 7 卡 5 新增了 `textWarning`；此处沿用同值的 `textDisclaimer` 亦可。）
-          */}
-          {industryOptions.length === 0 && (
-            <span style={{ ...hintStyle, color: COLORS.textDisclaimer }}>行业数据源暂不可用</span>
-          )}
+          <span style={hintStyle}>
+            全市场 / 行业（可多选）/ 板块（可多选）/ 我的自选·候选池·持仓 / 指定标的清单
+          </span>
         </div>
+
+        {scopeKind === 'blocks' && (
+          <div style={rowStyle}>
+            <label htmlFor="stockscan-block-type" style={labelStyle}>
+              板块类型：
+            </label>
+            <select
+              id="stockscan-block-type"
+              style={controlStyle}
+              value={blockType}
+              onChange={(e) => handleBlockTypeChange(e.target.value)}
+            >
+              {BLOCK_TYPE_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            <span style={hintStyle}>行业请用上方「行业（多选）」；板块归属为当前口径</span>
+          </div>
+        )}
+
+        {scopeNeedsBlocks && (
+          <div style={{ ...rowStyle, alignItems: 'flex-start' }}>
+            <span style={{ ...labelStyle, paddingTop: 6 }}>
+              {scopeKind === 'industry' ? '行业：' : '板块：'}
+            </span>
+            <div style={{ flex: '1 1 200px', minWidth: 0 }}>
+              {blockOptions.length === 0 ? (
+                <span style={{ ...hintStyle, color: COLORS.textDisclaimer, flexBasis: 'auto' }} role="note">
+                  {scopeKind === 'industry' ? '行业数据源暂不可用' : '板块数据源暂不可用'}
+                </span>
+              ) : (
+                <div
+                  style={{ display: 'flex', flexWrap: 'wrap', gap: 12, maxHeight: 180, overflowY: 'auto' }}
+                  role="group"
+                  aria-label={scopeKind === 'industry' ? '行业多选' : '板块多选'}
+                >
+                  {blockOptions.map((i) => (
+                    <label key={i.code} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <input
+                        type="checkbox"
+                        aria-label={i.name}
+                        checked={selectedBlockCodes.has(i.code)}
+                        onChange={() => toggleBlockCode(i.code)}
+                      />
+                      {i.name}
+                    </label>
+                  ))}
+                </div>
+              )}
+              {blockOptions.length > 0 && (
+                <span style={hintStyle}>
+                  已选 {selectedBlockCodes.size} 个（可多选；不选不提交，绝不回落全市场）
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {scopeKind === 'watch' && (
+          <div style={rowStyle}>
+            <span style={hintStyle}>仅在我的自选（watch）标的内选股；自选为空将报错并停止，不回落全市场</span>
+          </div>
+        )}
+        {scopeKind === 'candidate' && (
+          <div style={rowStyle}>
+            <span style={hintStyle}>仅在我候选池内的标的里复选；候选池为空将报错并停止，不回落全市场</span>
+          </div>
+        )}
+        {scopeKind === 'holdings' && (
+          <div style={rowStyle}>
+            <span style={hintStyle}>仅在我的持仓（净持仓&gt;0）标的内选股；无持仓将报错并停止，不回落全市场</span>
+          </div>
+        )}
+
+        {scopeKind === 'symbols' && (
+          <div style={{ ...rowStyle, alignItems: 'flex-start' }}>
+            <span style={{ ...labelStyle, paddingTop: 6 }}>指定标的：</span>
+            <div style={{ flex: '1 1 200px', minWidth: 0 }}>
+              <textarea
+                id="stockscan-custom-symbols"
+                aria-label="指定标的代码"
+                style={{ ...inputStyle, width: '100%', fontFamily: TYPO.monoFamily, marginTop: 8 }}
+                rows={3}
+                value={customSymbols}
+                onChange={(e) => setCustomSymbols(e.target.value)}
+                placeholder="sh600000, sz000001（逗号/空白分隔）"
+              />
+              <span style={hintStyle}>仅在该清单内选股（去重后单次 ≤500 只）；格式须为 sh/sz/bj + 6 位数字</span>
+            </div>
+          </div>
+        )}
 
         {/* F-S2 · 参数表单（schema 驱动）*/}
         <div style={{ ...rowStyle, alignItems: 'flex-start' }}>
@@ -771,9 +956,19 @@ export default function StockScan() {
             {appliedFilters.excludeSt ? ' · 排除 ST' : ''}
             {appliedFilters.minAmount ? ` · 成交额 ≥ ${appliedFilters.minAmount} 元` : ''}
             {appliedFilters.marketCapMaxYi ? ` · 总市值 ≤ ${appliedFilters.marketCapMaxYi} 亿` : ''}
-            {appliedFilters.industryCode
-              ? ` · 行业：${industryOptions.find((i) => i.code === appliedFilters.industryCode)?.name ?? appliedFilters.industryCode}`
-              : ' · 行业：全部'}
+            {appliedFilters.industryCodes && appliedFilters.industryCodes.length > 0
+              ? ` · 板块：${appliedFilters.industryCodes
+                  .map((c) => blockOptions.find((i) => i.code === c)?.name ?? c)
+                  .join('、')}`
+              : appliedFilters.industryCode
+                ? ` · 行业：${blockOptions.find((i) => i.code === appliedFilters.industryCode)?.name ?? appliedFilters.industryCode}`
+                : ''}
+            {appliedFilters.scopeType && appliedFilters.scopeType !== 'all'
+              ? ` · 范围：${SCOPE_OPTIONS.find((o) => o.value === appliedFilters.scopeType)?.label ?? appliedFilters.scopeType}`
+              : ''}
+            {appliedFilters.scopeSymbols && appliedFilters.scopeSymbols.length > 0
+              ? ` · 标的池 ${appliedFilters.scopeSymbols.length} 只`
+              : ''}
           </div>
         ) : null}
 
@@ -913,7 +1108,9 @@ export default function StockScan() {
                           </span>
                         </td>
                         <td style={thTdStyle}>{(r.score * 100).toFixed(1)}%</td>
-                        <td style={{ ...thTdStyle, color: COLORS.neutral }}>{r.details ?? '-'}</td>
+                        <td style={{ ...thTdStyle, color: COLORS.neutral }}>
+                          {r.details ?? formatMetrics(r.metrics)}
+                        </td>
                         <td style={{ ...thTdStyle, whiteSpace: 'nowrap' }}>
                           <button
                             style={smallButtonStyle}

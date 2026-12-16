@@ -216,7 +216,7 @@ describe('T55 — buildPoolQuery SQL 形状（纯函数）', () => {
     const { sql, params } = buildPoolQuery(TRADE_DATE, withFilter({ industryCode: 'BK0001' }));
     expect(sql).toContain('raw_tdx_blocks_member');
     expect(sql).toContain('bm.stock_symbol = k.symbol');
-    expect(sql).toContain('bm.block_code = ?');
+    expect(sql).toContain('bm.block_code IN (?)');
     expect(params).toContain('BK0001');
   });
 
