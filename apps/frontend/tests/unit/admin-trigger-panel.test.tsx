@@ -119,4 +119,28 @@ describe('Admin 触发面板', () => {
     await waitFor(() => expect(postMock).toHaveBeenCalledTimes(2));
     expect(postMock.mock.calls[1]?.[0]).toBe('/admin/run-signal');
   });
+
+  it('手动生成资产快照需二次确认，成功后展示日期与持仓浮盈', async () => {
+    const user = userEvent.setup();
+    postMock.mockResolvedValueOnce(
+      mockResponse({
+        trade_date: '2026-12-16',
+        inserted: 1,
+        snapshot: { total_profit_price: -682.64, total_profit_actual: 8001.18 },
+      }),
+    );
+    renderWithRouter(<AdminTriggerPanel />);
+
+    await user.click(screen.getByRole('button', { name: '生成资产快照' }));
+    // 二次确认前不发请求
+    expect(postMock).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: '确认执行' }));
+    await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+    expect(postMock.mock.calls[0]?.[0]).toBe('/admin/asset-snapshot');
+
+    const notice = await screen.findByTestId('snapshot-notice');
+    expect(notice).toHaveTextContent('快照日期 2026-12-16');
+    expect(notice).toHaveTextContent('-682.64');
+  });
 });

@@ -70,8 +70,18 @@ interface SignalRunResult {
   readonly inserted?: number;
 }
 
+/** `POST /api/admin/asset-snapshot` 的返回体里本组件用得到的部分 */
+interface AssetSnapshotResult {
+  readonly trade_date?: string;
+  readonly inserted?: number;
+  readonly snapshot?: {
+    readonly total_profit_price?: number;
+    readonly total_profit_actual?: number;
+  } | null;
+}
+
 /** 触发种类 —— 决定请求地址与二次确认文案 */
-type TriggerKind = 'rerun' | 'datacheck' | 'signal';
+type TriggerKind = 'rerun' | 'datacheck' | 'signal' | 'snapshot';
 
 export interface AdminTriggerPanelProps {
   /** 手动触发校验 / 补跑成功后回调（页面可借此刷新校验卡片） */
@@ -129,6 +139,14 @@ const TRIGGER_META: Record<
     confirmTitle: '确认执行信号生成',
     confirmMessage: '将按当前自选与持仓执行全部插件并写入信号表。\n确认继续？',
   },
+  snapshot: {
+    buttonText: '生成资产快照',
+    busyText: '生成中…',
+    title: '手动触发资产快照生成',
+    confirmTitle: '确认生成资产快照',
+    confirmMessage:
+      '将按最新行情日的收盘价与当前持仓重新生成当日资产快照（覆盖当日已存在快照）。\n确认继续？',
+  },
 };
 
 export default function AdminTriggerPanel({ onChecksRefreshed }: AdminTriggerPanelProps) {
@@ -150,6 +168,11 @@ export default function AdminTriggerPanel({ onChecksRefreshed }: AdminTriggerPan
   /** 原始字段（`total=… success=…`）只作「技术详情」展示，不直接铺在提示条上（UX-13） */
   const [signalRaw, setSignalRaw] = useState<string | null>(null);
   const [signalError, setSignalError] = useState<string | null>(null);
+
+  // 快照生成的结果
+  const [snapshotBusy, setSnapshotBusy] = useState(false);
+  const [snapshotNotice, setSnapshotNotice] = useState<string | null>(null);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
 
   /** 手动补跑行情更新 —— 二次确认通过后才真正发请求 */
   const runRerun = async () => {
@@ -258,6 +281,34 @@ export default function AdminTriggerPanel({ onChecksRefreshed }: AdminTriggerPan
     }
   };
 
+  /** 手动生成资产快照（最新行情日口径，幂等覆盖当日行） */
+  const runSnapshot = async () => {
+    if (snapshotBusy) return;
+    setSnapshotBusy(true);
+    setSnapshotError(null);
+    setSnapshotNotice(null);
+    try {
+      const res = await api.post('/admin/asset-snapshot');
+      const body = res.data as ApiEnvelope<AssetSnapshotResult>;
+      if (isOkEnvelope(body)) {
+        const profit = body.data?.snapshot?.total_profit_price;
+        const profitText =
+          typeof profit === 'number'
+            ? ` · 持仓浮盈（价格口径）${profit >= 0 ? '+' : ''}${profit.toFixed(2)}`
+            : '';
+        setSnapshotNotice(
+          `快照生成完成：快照日期 ${body.data?.trade_date ?? '-'} · 写入 ${body.data?.inserted ?? '-'} 个用户${profitText}`,
+        );
+      } else {
+        setSnapshotError(body?.message ?? '快照生成失败');
+      }
+    } catch (err) {
+      setSnapshotError(extractErrorMessage(err, '快照生成失败'));
+    } finally {
+      setSnapshotBusy(false);
+    }
+  };
+
   /** 二次确认通过 —— 按动作种类分发 */
   const confirmTrigger = () => {
     const kind = pendingKind;
@@ -265,6 +316,7 @@ export default function AdminTriggerPanel({ onChecksRefreshed }: AdminTriggerPan
     if (kind === 'rerun') void runRerun();
     else if (kind === 'datacheck') void runDatacheck();
     else if (kind === 'signal') void runSignal();
+    else if (kind === 'snapshot') void runSnapshot();
   };
 
   return (
@@ -370,6 +422,43 @@ export default function AdminTriggerPanel({ onChecksRefreshed }: AdminTriggerPan
               style={{ ...buttonStyle, marginLeft: SPACING.gapBase }}
               onClick={() => void runSignal()}
               disabled={signalBusy}
+            >
+              重试
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 手动生成资产快照 */}
+      <div style={{ ...subTitleStyle, marginTop: SPACING.gapRelaxed }}>{TRIGGER_META.snapshot.title}</div>
+      <div style={{ fontSize: TYPO.smallSize, color: COLORS.neutral, marginBottom: SPACING.gapBase }}>
+        行情晚发布/失败后补生成当日快照用；历史缺失日请用复盘页回补。
+      </div>
+      <button
+        type="button"
+        style={snapshotBusy ? disabledButtonStyle : buttonStyle}
+        onClick={() => setPendingKind('snapshot')}
+        disabled={snapshotBusy}
+      >
+        {snapshotBusy ? TRIGGER_META.snapshot.busyText : TRIGGER_META.snapshot.buttonText}
+      </button>
+      <div aria-live="polite" aria-busy={snapshotBusy} data-testid="snapshot-status">
+        {snapshotNotice !== null && (
+          <div
+            style={{ ...statusBarStyle, ...successStyle, color: COLORS.textSuccess }}
+            data-testid="snapshot-notice"
+          >
+            {snapshotNotice}
+          </div>
+        )}
+        {snapshotError !== null && (
+          <div style={{ ...statusBarStyle, ...errorStyle }} data-testid="snapshot-error">
+            {snapshotError}
+            <button
+              type="button"
+              style={{ ...buttonStyle, marginLeft: SPACING.gapBase }}
+              onClick={() => void runSnapshot()}
+              disabled={snapshotBusy}
             >
               重试
             </button>
