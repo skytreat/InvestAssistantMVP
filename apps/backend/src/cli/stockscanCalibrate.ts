@@ -32,8 +32,8 @@ function argOf(argv: string[], name: string): string | undefined {
   return i >= 0 ? argv[i + 1] : undefined;
 }
 
-type Horizon = 1 | 5 | 20;
-const HORIZONS: Horizon[] = [1, 5, 20];
+type Horizon = 1 | 5 | 10 | 20;
+const HORIZONS: Horizon[] = [1, 5, 10, 20];
 const FEE = 0.002; // 股票往返费率近似（佣金+印花税），与策略有效性口径同量级
 const BENCH = 'sh510300';
 
@@ -49,7 +49,8 @@ interface TrialAgg {
   scannedDates: number;
   truncatedDays: number;
   perDateExcess: Record<Horizon, number[]>; // 每采样日该日均超额（按日等权）
-  signalExcess: Record<Horizon, number[]>; // 逐信号超额（信号加权）
+  signalExcess: Record<Horizon, number[]>; // 逐信号超额（信号加权，基准 sh510300）
+  signalAbs: Record<Horizon, number[]>; // 逐信号绝对收益（锚点次日开盘→tH收盘，扣费）
 }
 
 function emptyAgg(spec: TrialSpec): TrialAgg {
@@ -58,8 +59,9 @@ function emptyAgg(spec: TrialSpec): TrialAgg {
     matched: 0,
     scannedDates: 0,
     truncatedDays: 0,
-    perDateExcess: { 1: [], 5: [], 20: [] },
-    signalExcess: { 1: [], 5: [], 20: [] },
+    perDateExcess: { 1: [], 5: [], 10: [], 20: [] },
+    signalExcess: { 1: [], 5: [], 10: [], 20: [] },
+    signalAbs: { 1: [], 5: [], 10: [], 20: [] },
   };
 }
 
@@ -94,6 +96,11 @@ function buildTrials(): TrialSpec[] {
   oneDim('no_new_low_volume', 'tolerancePct', [2]);
   oneDim('no_new_low_volume', 'stableDays', [15]);
   oneDim('no_new_low_volume', 'requireHigherLows', [true]);
+
+  // 锤子线：基线 + 两组邻档（下影门槛更严 / 关量能确认）
+  add('hammer_reversal', 'baseline(现行默认)', {});
+  oneDim('hammer_reversal', 'minLowerShadowRatio', [3]);
+  oneDim('hammer_reversal', 'minVolumeRatio', [0]);
   return trials;
 }
 
@@ -177,6 +184,7 @@ async function main(): Promise<void> {
     if (pluginSel === 'all') return true;
     if (pluginSel === 'bottom') return t.pluginId === 'bottom_base_surge';
     if (pluginSel === 'stable') return t.pluginId === 'no_new_low_volume';
+    if (pluginSel === 'hammer') return t.pluginId === 'hammer_reversal';
     return true;
   });
   const aggs = new Map<string, TrialAgg>();
@@ -242,7 +250,7 @@ async function main(): Promise<void> {
         if (list.length >= 500) agg.truncatedDays++;
         agg.matched += list.length;
 
-        const perDate: Record<Horizon, number[]> = { 1: [], 5: [], 20: [] };
+        const perDate: Record<Horizon, number[]> = { 1: [], 5: [], 10: [], 20: [] };
         for (const sig of list) {
           if (sig.signalType === 'HOLD') continue;
           const p = panel.get(sig.symbol);
@@ -266,6 +274,7 @@ async function main(): Promise<void> {
             }
             perDate[h].push(excess);
             agg.signalExcess[h].push(excess);
+            agg.signalAbs[h].push(ret);
           }
         }
         for (const h of HORIZONS) {
@@ -290,6 +299,8 @@ async function main(): Promise<void> {
       row[`avgExcess_t${h}_perDate`] = mean(a.perDateExcess[h]);
       row[`avgExcess_t${h}_perSignal`] = mean(a.signalExcess[h]);
       row[`winRateExcess_t${h}`] = winRate(a.signalExcess[h]);
+      row[`avgAbs_t${h}_perSignal`] = mean(a.signalAbs[h]);
+      row[`winRateAbs_t${h}`] = winRate(a.signalAbs[h]);
       row[`n_t${h}`] = a.signalExcess[h].length;
     }
     return row;
