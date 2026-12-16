@@ -102,6 +102,27 @@ describe('Admin · run-signal', () => {
   }, 30000);
 });
 
+describe('Admin · asset-snapshot（手动生成资产快照）', () => {
+  it('admin 触发 → 200 + trade_date/inserted（本库无持仓 ⇒ 全零快照，不依赖行情）', async () => {
+    const res = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/admin/asset-snapshot',
+      headers: adminHeaders(),
+      payload: {},
+    });
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.body);
+    expect(body.code).toBe(0);
+    expect(typeof body.data.trade_date).toBe('string');
+    expect(body.data.trade_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    // 本文件测试库只有 int_admin + int_normal 两个用户且无交易 ⇒ 每人一条全零快照
+    expect(body.data.inserted).toBeGreaterThanOrEqual(1);
+    expect(body.data.snapshot).not.toBeNull();
+    expect(body.data.snapshot.trade_date).toBe(body.data.trade_date);
+    expect(body.data.snapshot.total_profit_price).toBe(0);
+  });
+});
+
 describe('Admin · system-log 分页查询', () => {
   // 🔴 T81 顺序依赖修复：本块断言「至少有 1 条 system_log」，
   //   原本靠同文件前面的用例产生日志 → shuffle 下随机失败。
@@ -304,7 +325,8 @@ describe('Admin · 系统日志降级记录（Wave 7 · 卡 1 · I-13）', () =>
 // 通过标准：「逐端点参数化 → 普通用户 token → 403 + code=FORBIDDEN + 零副作用」
 //
 // ⚠️ **端点清单是实测枚举**（2026-10-21），不是照抄旧文档：
-//   `src/routes/admin.ts` 12 个 + `src/routes/dataCheck.ts` 1 个 = 13 个 `/api/admin/**`。
+//   `src/routes/admin.ts` 13 个 + `src/routes/dataCheck.ts` 1 个 = 14 个 `/api/admin/**`
+//   （2026-12-16 新增 POST /api/admin/asset-snapshot 手动生成资产快照）。
 //   ⚠️ 端点清单与源码漂移 ⇒ 本用例会漏检 ⇒ **改 admin 路由时必须同步改这里**。
 //
 // ⚠️ **为什么要断言「零副作用」**：
@@ -356,6 +378,7 @@ const ADMIN_ENDPOINTS: AdminEndpointCase[] = [
     payload: { confirm: true },
   },
   { method: 'POST', path: '/api/admin/run-signal', url: '/api/admin/run-signal', payload: {} },
+  { method: 'POST', path: '/api/admin/asset-snapshot', url: '/api/admin/asset-snapshot', payload: {} },
   {
     method: 'POST',
     path: '/api/admin/signal-replay',
@@ -443,8 +466,8 @@ describe('G7.4 · admin 端点逐端点 403（普通用户 · 管理员二次鉴
       expect(declared.has(c), `G7.4 清单里的 ${c} 在源码中已不存在`).toBe(true);
     }
     // ③ 数量兜底（源码新增端点时这两条会先红）
-    expect(declared.size).toBe(13);
-    expect(covered.size).toBe(13);
+    expect(declared.size).toBe(14);
+    expect(covered.size).toBe(14);
   });
 
   it.each(ADMIN_ENDPOINTS)('$method $path → 普通用户 403 FORBIDDEN 且零副作用', async (ep) => {

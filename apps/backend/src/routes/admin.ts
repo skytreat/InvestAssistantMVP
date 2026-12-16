@@ -14,6 +14,7 @@ import {
 import { writeSystemLog, readFallbackLogTail } from '../services/logger.js';
 import { replaySignals, ReplayRangeTooLargeError } from '../services/signalReplay.js';
 import { forceRefreshSymbolDict } from '../services/symbolDict.js';
+import { insertAssetStatSnapshots } from '../services/assetStat.js';
 import { ok, fail } from '../lib/envelope.js';
 import { defaultMessage } from '../lib/errorMessages.js';
 
@@ -21,6 +22,7 @@ import { defaultMessage } from '../lib/errorMessages.js';
  * 管理员 API（T29）——需要 role=admin
  * - POST /api/admin/run-datacheck   手动触发 C1-C12
  * - POST /api/admin/run-signal      手动触发插件信号生成（含持久化）
+ * - POST /api/admin/asset-snapshot  手动生成最新行情日的资产快照（幂等覆盖当日行）
  * - POST /api/admin/signal-replay   区间回放补算信号（dry_run 默认 true，F 域）
  * - GET  /api/admin/system-log      分页查询 system_log
  * - GET  /api/admin/system-log/fallback  读取降级日志文件尾部（I-13）
@@ -121,6 +123,64 @@ export async function registerAdminRoutes(app: FastifyInstance) {
       );
     } catch (err) {
       reply.code(500).send(fail(500, 'INTERNAL_ERROR', String(err)));
+    }
+  });
+
+  // 手动生成资产快照（最新行情日口径，与 17:02 cron 最后一步同函数同口径）
+  //
+  // 🔴 2026-12-16 生产复盘新增：当日行情更新失败/晚发布时，17:02 段的快照会写入
+  //    前一行情日（或缺失），事后行情到位后没有入口重生成当日快照，仪表盘一直显示
+  //    旧日期口径。本端点幂等：INSERT OR REPLACE 覆盖当日行，可反复点。
+  // ⚠️ 只生成**最新行情日**一行（与 cron 同语义，持仓取当前全部记录）；
+  //    历史缺失日用 POST /api/asset-stat/backfill（as-of 回放、只补不覆盖），不要用本端点冒充。
+  app.post('/api/admin/asset-snapshot', async (request, reply) => {
+    const user = (request as any).user;
+    if (user.role !== 'admin')
+      return reply.code(403).send(fail(403, 'FORBIDDEN', defaultMessage('FORBIDDEN')));
+    try {
+      const tradeDate = (await resolveLatestQuoteDate()) ?? getTradeDate();
+      writeSystemLog({
+        logType: 'trigger_manual',
+        level: 'INFO',
+        message: `${user.username} 手动触发资产快照生成（快照日 ${tradeDate}）`,
+        detail: JSON.stringify({ tradeDate }),
+      });
+      const snap = await insertAssetStatSnapshots(tradeDate);
+      const row = ConfigStore.getInstance()
+        .db.prepare(
+          `SELECT trade_date, total_assets_price_yield, total_assets_actual_yield,
+                  total_profit_price, total_profit_actual
+           FROM user_asset_stat WHERE user_id = ? AND trade_date = ?`,
+        )
+        .get(user.sub, tradeDate) as
+        | {
+            trade_date: string;
+            total_assets_price_yield: number;
+            total_assets_actual_yield: number;
+            total_profit_price: number;
+            total_profit_actual: number;
+          }
+        | undefined;
+      writeSystemLog({
+        logType: 'trigger_manual',
+        level: 'SUCCESS',
+        message: `${user.username} 手动资产快照生成成功（${tradeDate}，inserted=${snap.inserted}）`,
+        detail: JSON.stringify({ tradeDate, inserted: snap.inserted }),
+      });
+      reply.send(ok({ trade_date: tradeDate, inserted: snap.inserted, snapshot: row ?? null }));
+    } catch (err) {
+      const message = String(err);
+      writeSystemLog({
+        logType: 'trigger_manual',
+        level: 'ERROR',
+        message: `${user.username} 手动资产快照生成失败`,
+        detail: message,
+      });
+      // 缺价硬拦（insertAssetStatSnapshots 拒绝按 0 市值估值）⇒ 行情不可用 503，
+      // 消息原样带缺价标的清单，管理员据此判断是停牌/行情未发布还是分类问题。
+      if (message.includes('无可用收盘价'))
+        return reply.code(503).send(fail(503, 'MARKET_DATA_UNAVAILABLE', message));
+      reply.code(500).send(fail(500, 'INTERNAL_ERROR', message));
     }
   });
 

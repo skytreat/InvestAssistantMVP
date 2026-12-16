@@ -538,23 +538,23 @@ function pageFlows(base: string, username: string, password: string): string {
   const actualBtn = page.getByRole('button', { name: '实际口径' });
   check('仪表盘渲染双口径按钮', (await priceBtn.count()) === 1 && (await actualBtn.count()) === 1);
 
-  const priceProfit = await metricValue('总盈亏');
+  const priceProfit = await metricValue('持仓浮盈');
   const priceYield = await metricValue('总收益率');
   const priceHint = await page.getByText(/价格口径：纯价格涨跌/).count();
   check('初始为价格口径（口径说明文案在）', priceHint === 1, 'hintCount=' + priceHint);
 
   await actualBtn.click();
   await page.waitForTimeout(300);
-  const actualProfit = await metricValue('总盈亏');
+  const actualProfit = await metricValue('持仓浮盈');
   const actualYield = await metricValue('总收益率');
   const actualHint = await page.getByText(/实际口径：含分红等现金流/).count();
   check('切到实际口径后口径说明文案切换', actualHint === 1, 'hintCount=' + actualHint);
-  check('切到实际口径后「总盈亏」数值变化', actualProfit !== priceProfit, priceProfit + ' → ' + actualProfit);
+  check('切到实际口径后「持仓浮盈」数值变化', actualProfit !== priceProfit, priceProfit + ' → ' + actualProfit);
   check('切到实际口径后「总收益率」数值变化', actualYield !== priceYield, priceYield + ' → ' + actualYield);
 
   await priceBtn.click();
   await page.waitForTimeout(200);
-  check('切回价格口径后数值复原', (await metricValue('总盈亏')) === priceProfit);
+  check('切回价格口径后数值复原', (await metricValue('持仓浮盈')) === priceProfit);
 
   /* ── 路径 3：交易录入（Tab 切换 + 理由必填）──────────────────── */
   begin('路径 3 · 交易录入');

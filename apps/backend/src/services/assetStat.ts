@@ -10,7 +10,13 @@
 
 import { ConfigStore } from '../config/configStore.js';
 import { calcAllPositions } from './positionCalculator.js';
-import { batchGetDaily, batchGetDailyRangeByView, fetchAssetClasses } from './marketData.js';
+import {
+  batchGetDaily,
+  batchGetDailyRangeByView,
+  batchGetLatestClose,
+  fetchAssetClasses,
+} from './marketData.js';
+import { getAssetClass } from './assetClass.js';
 
 /**
  * 查用户累计收到的除权福利（分红 + 送转 + 配股）
@@ -67,17 +73,56 @@ export async function insertAssetStatSnapshots(tradeDate: string): Promise<{ ins
       continue;
     }
 
-    // 4. 1 次 IN 查询拿所有标的当日收盘价（SDD §5.3 硬约束：禁止逐标的循环查 DuckDB）
+    // 4. 1 次 IN 查询拿所有持仓标的当日收盘价（SDD §5.3 硬约束：禁止逐标的循环查 DuckDB）
+    //
+    // 🔴 缺价不许静默按 0 市值估值（2026-12-14 生产复盘）：历史上 DuckDB 无数据的标的
+    //    被当成「市值 0」，单日快照凭空少掉数万元（12-04/07/11 实测缺市值 5.5–5.7 万，
+    //    仪表盘随即显示 −5.6 万级假总盈亏）。取价序固定为：
+    //    ①当日收盘 → ②前向填充的最近收盘（日期必须 ≤ tradeDate，停牌标的的合理估值）
+    //    → ③现金类（asset_class='cash'，如逆回购/货币 ETF 无 K 线）按成本中性估值（该腿盈亏 0）
+    //    → ④仍缺价的风险资产 ⇒ 整批抛错、不写快照（由 scheduler 捕获写 WARN，仪表盘保留上一快照，
+    //       hist 曲线也不会被一条假数据污染；事后可用 backfill 补，backfill 本身是前向填充口径）。
     let totalMarketValue = 0;
     let totalCostBasis = 0;
 
-    if (positions.length > 0) {
-      const symbols = positions.map((p) => p.asset_code);
+    const heldPositions = positions.filter((p) => p.totalQuantity > 0);
+    if (heldPositions.length > 0) {
+      const symbols = heldPositions.map((p) => p.asset_code);
       const priceMap = await batchGetDaily(symbols, tradeDate);
-      for (const pos of positions) {
-        const kline = priceMap.get(pos.asset_code);
-        const close = kline?.close ?? 0; // DuckDB 无数据 → 用 0，不 NaN
-        totalMarketValue += pos.totalQuantity * close;
+
+      const usableClose = (symbol: string): number | null => {
+        const close = priceMap.get(symbol)?.close;
+        return typeof close === 'number' && Number.isFinite(close) && close > 0 ? close : null;
+      };
+
+      let missing = symbols.filter((s) => usableClose(s) === null);
+      if (missing.length > 0) {
+        // 前向填充：取 DB 里该标的最新一根收盘，但只接受日期 ≤ 快照日
+        // （防止历史日期回补/测试场景把「未来」价格搬进来）。
+        const latestMap =
+          (await batchGetLatestClose(missing)) ?? new Map<string, { date: string; close: number }>();
+        for (const symbol of missing) {
+          const latest = latestMap.get(symbol);
+          if (!latest) continue;
+          const latestDate = String(latest.date).slice(0, 10);
+          if (Number.isFinite(latest.close) && latest.close > 0 && latestDate <= tradeDate) {
+            priceMap.set(symbol, { date: latestDate, close: latest.close } as never);
+          }
+        }
+        missing = symbols.filter((s) => usableClose(s) === null);
+      }
+
+      const unpriceable = missing.filter((s) => getAssetClass(db, s) !== 'cash');
+      if (unpriceable.length > 0) {
+        throw new Error(
+          `资产快照写入中止：${unpriceable.join(',')} 在 ${tradeDate} 无可用收盘价（拒绝按 0 市值静默估值）`,
+        );
+      }
+
+      for (const pos of heldPositions) {
+        const close = usableClose(pos.asset_code);
+        // 现金类豁免腿：无 K 线时按成本计市值（盈亏贡献 0），不按 0 市值吞掉成本。
+        totalMarketValue += close !== null ? pos.totalQuantity * close : pos.totalCostBasis;
         totalCostBasis += pos.totalCostBasis;
       }
     }

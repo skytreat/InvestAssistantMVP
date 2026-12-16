@@ -11,14 +11,15 @@ import { mockResponse, renderWithRouter } from '../helpers';
  *
  * 覆盖两条主线：
  * 1. 双口径 Tab 切换（Requirements §5.4：价格收益率 vs 实际收益率）
- *    —— 默认「价格口径」，切到「实际口径」后总盈亏 / 总收益率 / 口径说明文案三者同步换源
+ *    —— 默认「价格口径」，切到「实际口径」后持仓浮盈 / 总收益率 / 口径说明文案三者同步换源
+ *       （真「总盈亏」字段 = 已实现 + 浮盈(价格口径) + 累计分红，不随口径切换）
  * 2. donut 角度计算（股票 vs ETF 资产组成）
  *    —— 背景 conic-gradient 的分段百分比 + 图例百分比
  *
  * 断言口径全部按 `src/pages/Dashboard.tsx` 源码逐行核实：
  * - 背景分段用**原始数值** `stockPct`（`(stock/total)*100`），**没有** toFixed；
  *   toFixed(1) 只出现在**图例**文案里。
- * - 总盈亏的 `+` 前缀只在数值 >= 0 时出现。
+ * - 持仓浮盈 / 总盈亏的 `+` 前缀只在数值 >= 0 时出现。
  * - 口径说明文案在「快照日期」那一行的尾部，与其它文案同处一个 div。
  */
 
@@ -64,6 +65,8 @@ interface PositionSummaryFixture {
   totalCostBasis: number;
   unrealizedPnl: number;
   realizedPnL: number;
+  cashReceived?: number;
+  totalPnl?: number;
   priceDate: string | null;
   positionCount: number;
 }
@@ -116,6 +119,9 @@ const DEFAULT_SUMMARY: PositionSummaryFixture = {
   totalCostBasis: 850,
   unrealizedPnl: 150,
   realizedPnL: 0,
+  // 真总盈亏 = 已实现 0 + 浮盈(价格口径) 150 + 累计分红 40 = 190（与口径切换无关）
+  cashReceived: 40,
+  totalPnl: 190,
   priceDate: '2026-10-17',
   positionCount: 2,
 };
@@ -210,7 +216,9 @@ describe('Dashboard · 双口径 Tab 切换', () => {
     renderWithRouter(<Dashboard />);
     await screen.findByText('总盈亏');
 
-    expect(metricText('总盈亏')).toBe('+1234.56');
+    expect(metricText('持仓浮盈')).toBe('+1234.56');
+    // 真总盈亏字段：已实现 + 浮盈(价格口径) + 累计分红（与上方口径切换无关）
+    expect(metricText('总盈亏')).toBe('+190.00');
     expect(metricText('总收益率')).toBe('12.34%');
     expect(screen.getByText(/价格口径：纯价格涨跌，不含分红送转/)).toBeInTheDocument();
     expect(screen.queryByText(/实际口径：含分红等现金流/)).not.toBeInTheDocument();
@@ -221,18 +229,20 @@ describe('Dashboard · 双口径 Tab 切换', () => {
     renderWithRouter(<Dashboard />);
     await screen.findByText('总盈亏');
 
-    const priceProfit = metricText('总盈亏');
+    const priceProfit = metricText('持仓浮盈');
     const priceYield = metricText('总收益率');
     expect(priceProfit).toBe('+1234.56');
     expect(priceYield).toBe('12.34%');
 
     await user.click(screen.getByRole('button', { name: '实际口径' }));
 
-    await waitFor(() => expect(metricText('总盈亏')).toBe('-789.01'));
+    await waitFor(() => expect(metricText('持仓浮盈')).toBe('-789.01'));
+    // 切口径只影响持仓浮盈/总收益率；真总盈亏恒为三分量合计，不随口径变
+    expect(metricText('总盈亏')).toBe('+190.00');
     expect(metricText('总收益率')).toBe('23.45%');
 
     // 两个口径的数值确实不同（否则上面的断言无意义）
-    expect(metricText('总盈亏')).not.toBe(priceProfit);
+    expect(metricText('持仓浮盈')).not.toBe(priceProfit);
     expect(metricText('总收益率')).not.toBe(priceYield);
 
     expect(screen.getByText(/实际口径：含分红等现金流，反映真实收益/)).toBeInTheDocument();
@@ -247,13 +257,13 @@ describe('Dashboard · 双口径 Tab 切换', () => {
     renderWithRouter(<Dashboard />);
     await screen.findByText('总盈亏');
 
-    expect(metricText('总盈亏')).toBe('-500.00');
-    expect(metricText('总盈亏')).not.toContain('+');
+    expect(metricText('持仓浮盈')).toBe('-500.00');
+    expect(metricText('持仓浮盈')).not.toContain('+');
 
     await user.click(screen.getByRole('button', { name: '实际口径' }));
 
-    await waitFor(() => expect(metricText('总盈亏')).toBe('-800.00'));
-    expect(metricText('总盈亏')).not.toContain('+');
+    await waitFor(() => expect(metricText('持仓浮盈')).toBe('-800.00'));
+    expect(metricText('持仓浮盈')).not.toContain('+');
   });
 
   it('资产组成按 ETF / 股票分类汇总市值（sh600000=600 股票，sh510300=400 ETF）', async () => {

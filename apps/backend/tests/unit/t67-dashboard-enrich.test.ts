@@ -858,7 +858,7 @@ describe('T67-⑩ /api/holding enrich —— name（中文名）+ industry（契
     expect(body.summary.positionCount).toBe(ALL_CODES.length);
   });
 
-  it('summary 的键集合仍为 6 个（不多不少）', async () => {
+  it('summary 的键集合仍为 8 个（不多不少，含真总盈亏 cashReceived/totalPnl）', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/holding' });
     expect(res.statusCode).toBe(200);
     // ⚠️ summary 的键是 **`realizedPnl`**（小写 l），与 position 的 `realizedPnL`（大写 L）
@@ -866,13 +866,33 @@ describe('T67-⑩ /api/holding enrich —— name（中文名）+ industry（契
     //    前端 `Dashboard.tsx:461` 读的也是 `realizedPnl`。
     //    （卡 1 的 A7 把 summary 键写成 `realizedPnL` 是笔误，此处按实测口径断言。）
     expect(Object.keys(res.json().summary).sort()).toEqual([
+      'cashReceived',
       'positionCount',
       'priceDate',
       'realizedPnl',
       'totalCostBasis',
       'totalMarketValue',
+      'totalPnl',
       'unrealizedPnl',
     ]);
+    // 真总盈亏三分量（本夹具无卖出 ⇒ realizedPnl=0）：
+    //   unrealized = 200(sh600001) + 8000(sh600002, 含 300 送股后 400 股) + 2330(sh600003) = 10530
+    //   分红 = 500(sh600001: 1000×0.5) + 150(sh600003: 500×0.3) + 20(sh600005 手工: 200×0.1) = 670
+    //   totalPnl = 0 + 10530 + 670 = 11200
+    const summary = res.json().summary as {
+      unrealizedPnl: number;
+      realizedPnl: number;
+      cashReceived: number;
+      totalPnl: number;
+    };
+    expect(summary.unrealizedPnl).toBeCloseTo(10530, 6);
+    expect(summary.realizedPnl).toBeCloseTo(0, 6);
+    expect(summary.cashReceived).toBeCloseTo(670, 6);
+    expect(summary.totalPnl).toBeCloseTo(11200, 6);
+    expect(summary.totalPnl).toBeCloseTo(
+      summary.realizedPnl + summary.unrealizedPnl + summary.cashReceived,
+      6,
+    );
   });
 
   it('industry 恒为 null（板块数据源实测 0 行）→ 前端据此显式降级行业筛选', async () => {
