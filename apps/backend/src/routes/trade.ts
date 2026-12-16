@@ -840,7 +840,16 @@ export async function registerTradeRoutes(app: FastifyInstance) {
       const realizedPnl = withWeight.reduce((s, p) => s + p.realizedPnL, 0);
       // 累计现金分红（core cashReceived 逐标的汇总；与 assetStat.getTotalDividends
       // 同口径：dividend 行 price×quantity，bonus/transfer 的 price 恒 0 不贡献）。
-      const cashReceived = withWeight.reduce((s, p) => s + (p.cashReceived ?? 0), 0);
+      // 🔴 不使用 `?? 0` 静默兜底：core 的 PositionResult.cashReceived 是必填数值字段，
+      //    恒为有限数；一旦出现 null/NaN，说明上游计算已损坏，按 0 静默计入 totalPnl
+      //    会让财务汇总失真——显式抛错走路由的 500，而不是假装分红为 0。
+      //    （unrealizedPnl 的 `?? 0` 不同：null 是「无行情」的合法语义，见其注释。）
+      const cashReceived = withWeight.reduce((s, p) => {
+        if (typeof p.cashReceived !== 'number' || !Number.isFinite(p.cashReceived)) {
+          throw new Error(`cashReceived 数据异常（${p.asset_code}）: ${String(p.cashReceived)}`);
+        }
+        return s + p.cashReceived;
+      }, 0);
       return reply.send(
         ok(withWeight, {
           summary: {
