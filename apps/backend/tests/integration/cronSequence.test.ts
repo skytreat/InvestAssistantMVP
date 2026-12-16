@@ -266,7 +266,7 @@ describe('cron_sequence_trigger — 6 段 Fastify cron 的触发时刻与顺序�
       /^Environment=TDX2DB_DBURI=duckdb:\/\/\/opt\/invol\/IA_Prod\/quotes\.live\.duckdb$/m,
     );
     expect(service).toMatch(/^SuccessExitStatus=0 75$/m);
-    expect(service).toMatch(/^TimeoutStartSec=4500$/m);
+    expect(service).toMatch(/^TimeoutStartSec=6000$/m);
     expect(service).toMatch(/^Environment=TDX2DB_ATTEMPTS=2$/m);
     expect(service).toMatch(/^Environment=TDX2DB_RETRY_DELAY_SEC=300$/m);
     expect(service).toMatch(/^Environment=TDX2DB_ATTEMPT_TIMEOUT_SEC=1800$/m);
@@ -281,6 +281,9 @@ describe('cron_sequence_trigger — 6 段 Fastify cron 的触发时刻与顺序�
     expect(update).toMatch(/factor-lag/);
     expect(update).toMatch(/TDX2DB_ATTEMPTS=1/);
     expect(update).toMatch(/QUOTES_FACTOR_HEAL_TIMEOUT_SEC/);
+    // 2026-12-16 实测：600s 连下载前置都跑不完（exit=124），自愈默认放宽到 1200s；
+    // unit 的 TimeoutStartSec=6000 必须覆盖 2×1800 + 300 间隔 + 1200 自愈 = 5105s
+    expect(update).toMatch(/QUOTES_FACTOR_HEAL_TIMEOUT_SEC:-1200/);
   });
 
   it('cron_sequence_trigger: 6 段 Fastify cron 的注册顺序 = 17:01 校验 / 17:02 信号 / 17:03 除权 / 17:04 纸面日更 / 17:05 备份 / 17:15 模拟回测', () => {

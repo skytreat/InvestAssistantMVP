@@ -170,7 +170,7 @@ export async function registerDataCheckRoutes(app: FastifyInstance) {
   // 🔴 写窗口语义（tdx2db 正在写库 / Node 主动触发补跑）：
   //   - DuckDB 让锁后 `resolveLatestQuoteDate()` 会走 catch 返回 `null`（**不抛**），
   //     原实现把它包成 502 DB_UNAVAILABLE ⇒ 前端清掉已展示的「最新行情日期」并报错。
-  //   - 但写窗口是**预期内的瞬态**（通常 < 85 分钟），库里**已有**上一个完整行情日。
+  //   - 但写窗口是**预期内的瞬态**（通常 < 115 分钟），库里**已有**上一个完整行情日。
   //     前端只应提示「行情更新中」，不该白屏 / 报错。
   //   ⇒ 端点在写窗口且 `date === null` 时返回 `ok({ date: null, quoteWriting: true })`，
   //     让前端保留既有数据并显示轻量提示。

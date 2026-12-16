@@ -14,9 +14,13 @@ PUBLISH_BIN="${QUOTES_PUBLISH_BIN:-/usr/local/bin/quotes-publish}"
 APP_DIR="${QUOTES_APP_DIR:-$BASE_DIR/app}"
 ENV_FILE="${QUOTES_ENV_FILE:-$BASE_DIR/.env.local}"
 NODE_BIN="${NODE_BIN:-/usr/bin/node}"
-# 因子落后自愈的单次重跑上限（秒）。补算段只跑 basic/factor（实测分钟级），
-# 600s 足够且保证 2×30min 主尝试 + 10min 自愈 ≤ TimeoutStartSec=4500。
-HEAL_TIMEOUT_SEC="${QUOTES_FACTOR_HEAL_TIMEOUT_SEC:-600}"
+# 因子落后自愈的单次重跑上限（秒）。自愈重跑仍要走完代码名称/板块/股本
+# 下载等前置步骤才到 basic/factor——2026-12-16 实测：板块下载单步 ~9min，
+# 600s 上限内连前置步骤都没走完就被终止（exit=124），因子补算根本没开始；
+# 同路径次日手动补跑实测 515s。故上限取 1200s（约 2× 慢速日实测前置时长），
+# 并保证总预算 5s + 2×30min 主尝试 + 5min 间隔 + 20min 自愈 = 5105s
+# ≤ tdx2db.service 的 TimeoutStartSec=6000（含余量）。
+HEAL_TIMEOUT_SEC="${QUOTES_FACTOR_HEAL_TIMEOUT_SEC:-1200}"
 
 mkdir -p "$(dirname "$LOCK_FILE")"
 exec 9>"$LOCK_FILE"

@@ -1617,7 +1617,7 @@ sequenceDiagram
 ```
 17:01 Fastify cron 触发
     │
-    ├─ Step 1: 等待「更新 + 发布」完成（`.tdx2db-writing` 消失 / 代际更新；默认最长 85 分钟）
+    ├─ Step 1: 等待「更新 + 发布」完成（`.tdx2db-writing` 消失 / 代际更新；默认最长 115 分钟）
     │   ├─ 17:01 起每 1 秒轮询哨兵（阶段 2 改为 systemd 状态轮询）
     │   ├─ 哨兵消失 → `systemctl show` 读取最近一次运行结果，进入 Step 2
     │   ├─ 超过等待上限 → 写 datacheck/WARN，跳过当天剩余段（不读半写数据）
@@ -2653,8 +2653,8 @@ Group=invol
 WorkingDirectory=/opt/invol/IA_Prod
 UMask=0077
 # 2026-11-28 ADR-031：重试在 ExecStart 包装脚本内完成，哨兵在重试期间不消失。
-# 预算 = ExecStartPre 5s + 2 次 × 30min + 5min 间隔 = 65min，再留 10min 余量。
-TimeoutStartSec=4500
+# 预算 = ExecStartPre 5s + 2 次 × 30min + 5min 间隔 + 因子自愈 20min = 85min，再留 ~15min 余量。
+TimeoutStartSec=6000
 Environment=TDX2DB_BIN=/usr/local/bin/tdx2db
 Environment=TDX2DB_DBURI=duckdb:///opt/invol/IA_Prod/quotes.live.duckdb
 Environment=DUCKDB_GENERATION_FILE=/opt/invol/IA_Prod/.quotes-generation

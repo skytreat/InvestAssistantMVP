@@ -351,7 +351,7 @@ sudo journalctl -u caddy -f
 > （SQLite 的 `datetime('now','localtime')` 依赖它）。
 
 ```text
-17:00（北京时间）systemd timer -> quotes-update（flock → tdx2db 写 live 并失败自动重试 1 次 → 因子落后日线时限时自愈重跑 1 次（`QUOTES_FACTOR_HEAL_TIMEOUT_SEC`，默认 600s）→ publish 派生只读快照；未拆分时回退直写 serve）
+17:00（北京时间）systemd timer -> quotes-update（flock → tdx2db 写 live 并失败自动重试 1 次 → 因子落后日线时限时自愈重跑 1 次（`QUOTES_FACTOR_HEAL_TIMEOUT_SEC`，默认 1200s）→ publish 派生只读快照；未拆分时回退直写 serve）
 17:01（北京时间）Fastify cron -> 读取 tdx2db 结果并写 system_log，然后 C1-C12 数据校验
 17:02（北京时间）Fastify cron -> 插件信号生成（依赖 DuckDB）
 17:03（北京时间）Fastify cron -> 除权事件同步
@@ -369,9 +369,9 @@ Fastify 在 17:00 窗口内的行为取决于模式：旧模式（未设 `QUOTES
 Node 自己触发补跑走 `rerunQuoteUpdate()`：统一入口为 `quotes-update`（与定时共享
 flock，忙碌返回 409）；旧模式下入口先进写窗口让锁，快照模式不进窗口（ADR-012/034）。
 
-> **等待写窗口**：17:01 校验会轮询 `.tdx2db-writing`（哨兵缺失时回退 systemd 的 RUNNING 状态），默认最长等待 **85 分钟**
-> （`tdx2db.service` 的 `TimeoutStartSec=4500` = 75 分钟，覆盖「2 次尝试 × 30 分钟
-> + 5 分钟重试间隔 + ExecStartPre」，再留 10 分钟余量；可用
+> **等待写窗口**：17:01 校验会轮询 `.tdx2db-writing`（哨兵缺失时回退 systemd 的 RUNNING 状态），默认最长等待 **115 分钟**
+> （`tdx2db.service` 的 `TimeoutStartSec=6000` = 100 分钟，覆盖「2 次尝试 × 30 分钟
+> + 5 分钟重试间隔 + 因子自愈 20 分钟 + ExecStartPre」，再留 15 分钟余量；可用
 > `TDX2DB_SENTINEL_WAIT_MS` 覆盖）。后续各段通过串行队列等待前一段完成，
 > 因此 tdx2db 即使运行 10+ 分钟，六段也会在更新结束后按
 > 「校验 → 信号 → 除权 → 纸面日更 → 备份 → 模拟回测」执行，而不是在 17:01-17:15 各自撞写窗口。
