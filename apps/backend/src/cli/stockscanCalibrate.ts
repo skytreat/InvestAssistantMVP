@@ -87,7 +87,9 @@ function buildTrials(): TrialSpec[] {
   oneDim('bottom_base_surge', 'minSurgeVolumeRatio', [1.5, 2.5]);
 
   add('no_new_low_volume', 'baseline(现行默认)', {});
-  oneDim('no_new_low_volume', 'minVolumeExcessPct', [30, 100]);
+  // v2 收紧定义（2026-12-15）：单日爆点倍数 + 收复锚点均价门槛
+  oneDim('no_new_low_volume', 'minBurstVolumeRatio', [1.5, 2.5]);
+  oneDim('no_new_low_volume', 'minCloseVsAnchorAvgPct', [-3, 2]);
   oneDim('no_new_low_volume', 'minReboundFromAnchorPct', [4]);
   oneDim('no_new_low_volume', 'tolerancePct', [2]);
   oneDim('no_new_low_volume', 'stableDays', [15]);

@@ -1271,24 +1271,29 @@ export const builtinPlugins: Plugin[] = [
 
   // ---------- 不创新低企稳放量（filter） ----------
   /*
-   * 企稳窗口 = 最近 stableDays 根；锚点 = 窗口之前 anchorDays 根的最低价。
-   * 硬判据：窗口内每根 low 与 close 均不低于锚点×(1−tolerancePct)，且最新收盘
-   * ≥ 锚点×(1+minReboundFromAnchorPct)（「不创新低且收回锚点上方」的可检验定义）；
-   * requireHigherLows=true 时另加后半窗口最低低点 ≥ 前半窗口（高点上移）。
-   * 放量：最近 recentVolumeDays 根均量 ÷ 稳定窗口之前 baselineDays 根量**中位数**
-   * ≥ 1 + minVolumeExcessPct/100（中位数抗单根异常巨量；基期在窗口之前避免污染）。
+   * v2 收紧定义（2026-12-15，T183 全史校准驱动；v1「近3日均量×1.5」全市场命中约
+   * 472 只/日、超额≈0 无区分度，故改爆点+收复双硬判据）：
+   * 企稳窗口 = 最近 stableDays 根；锚点 = 窗口之前 anchorDays 根的最低价/平均收盘。
+   * 硬判据（全满足）：
+   *  ① 窗口内每根 low 与 close 均不低于锚点低点×(1−tolerancePct)（不创新低）；
+   *  ② 最新收盘 ≥ 锚点低点×(1+minReboundFromAnchorPct) 且 ≥ 锚点段平均收盘×(1+minCloseVsAnchorAvgPct)
+   *     （收复确认：收回基期价格重心，而非仅不破低点）；
+   *  ③ 单日爆点：最近 burstWindowDays 根内至少一日量 ≥ 基期（窗口前 baselineDays 根）
+   *     量**中位数**×minBurstVolumeRatio，且该日收盘 ≥ 开盘（requireBurstUpDay 时，
+   *     排除放量阴线出货）。基期在窗口之前避免自污染，中位数抗单根异常巨量。
+   * requireHigherLows=true 时另加后半窗口最低低点 ≥ 前半窗口（低点上移）。
    */
   definePlugin({
     id: 'no_new_low_volume',
     name: '不创新低企稳放量',
-    version: '1.0.0',
+    version: '2.0.0',
     author: 'invest-core',
     period: 'daily',
     category: 'filter',
     subCategory: 'volume',
     complexity: 'simple',
     description:
-      '筛选最近若干日不创新低、收盘收回锚点低点上方企稳且成交量较此前基期中位数放大的标的',
+      '筛选不创新低企稳、收盘收复锚点均价且最近出现单日放量爆点的标的（v2 收紧定义）',
     paramSchema: [
       ...FILTER_SYMBOL_FIELDS,
       { key: 'stableDays', label: '企稳窗口(最近N日)', type: 'integer', default: 10, min: 3, max: 60 },
@@ -1296,9 +1301,11 @@ export const builtinPlugins: Plugin[] = [
       { key: 'tolerancePct', label: '不创新低容忍(%)', type: 'number', default: 1, min: 0, max: 10 },
       { key: 'minReboundFromAnchorPct', label: '收盘距锚点低点下限(%)', type: 'number', default: 2, min: 0, max: 30 },
       { key: 'requireHigherLows', label: '要求后半窗口低点不低于前半', type: 'boolean', default: false },
-      { key: 'recentVolumeDays', label: '放量统计根数(最近K日)', type: 'integer', default: 3, min: 1, max: 10 },
+      { key: 'minCloseVsAnchorAvgPct', label: '收盘距锚点均收下限(%)', type: 'number', default: 0, min: -10, max: 20 },
+      { key: 'burstWindowDays', label: '爆点回溯天数(最近K日)', type: 'integer', default: 5, min: 1, max: 20 },
       { key: 'baselineDays', label: '量能基期天数(窗口之前M日)', type: 'integer', default: 20, min: 5, max: 120 },
-      { key: 'minVolumeExcessPct', label: '放量超出基期下限(%)', type: 'number', default: 50, min: 0, max: 500 },
+      { key: 'minBurstVolumeRatio', label: '单日爆点量比下限(相对基期中位数)', type: 'number', default: 2, min: 0.5, max: 10 },
+      { key: 'requireBurstUpDay', label: '爆点日须收红(收≥开)', type: 'boolean', default: true },
       { key: 'days', label: '回溯天数', type: 'integer', default: 120, min: 30, max: 365 },
       { key: 'limit', label: '候选返回上限', type: 'integer', default: 50, min: 1, max: 500 },
     ],
@@ -1315,14 +1322,14 @@ export const builtinPlugins: Plugin[] = [
         );
       }
       if (
-        typeof params.recentVolumeDays === 'number' &&
+        typeof params.burstWindowDays === 'number' &&
         typeof params.stableDays === 'number' &&
-        params.recentVolumeDays > params.stableDays
+        params.burstWindowDays > params.stableDays
       ) {
         throw new PluginParamError(
           'no_new_low_volume',
-          'recentVolumeDays',
-          `放量统计根数不得超过企稳窗口（recentVolumeDays=${params.recentVolumeDays} > stableDays=${params.stableDays}）`,
+          'burstWindowDays',
+          `爆点回溯天数不得超过企稳窗口（burstWindowDays=${params.burstWindowDays} > stableDays=${params.stableDays}）`,
         );
       }
     },
@@ -1332,9 +1339,11 @@ export const builtinPlugins: Plugin[] = [
       const tolerancePct = params.tolerancePct as number;
       const minReboundFromAnchorPct = params.minReboundFromAnchorPct as number;
       const requireHigherLows = params.requireHigherLows === true;
-      const recentVolumeDays = params.recentVolumeDays as number;
+      const minCloseVsAnchorAvgPct = params.minCloseVsAnchorAvgPct as number;
+      const burstWindowDays = params.burstWindowDays as number;
       const baselineDays = params.baselineDays as number;
-      const minVolumeExcessPct = params.minVolumeExcessPct as number;
+      const minBurstVolumeRatio = params.minBurstVolumeRatio as number;
+      const requireBurstUpDay = params.requireBurstUpDay !== false;
       const days = params.days as number;
       const limit = params.limit as number;
 
@@ -1355,7 +1364,8 @@ export const builtinPlugins: Plugin[] = [
 
         const anchorSeg = klines.slice(stableStart - anchorDays, stableStart);
         const anchorLow = Math.min(...anchorSeg.map((k) => k.low));
-        if (!(anchorLow > 0)) continue;
+        const anchorAvgClose = anchorSeg.reduce((acc, k) => acc + k.close, 0) / anchorSeg.length;
+        if (!(anchorLow > 0) || !(anchorAvgClose > 0)) continue;
         const floor = anchorLow * (1 - tolerancePct / 100);
 
         const stableSeg = klines.slice(stableStart);
@@ -1364,6 +1374,9 @@ export const builtinPlugins: Plugin[] = [
         const last = klines[n - 1];
         const reboundPct = ((last.close - anchorLow) / anchorLow) * 100;
         if (!(reboundPct >= minReboundFromAnchorPct)) continue;
+        // 收复确认：收盘须站上锚点段平均收盘价（基期价格重心），v2 新增硬判据
+        const reclaimMarginPct = ((last.close - anchorAvgClose) / anchorAvgClose) * 100;
+        if (!(reclaimMarginPct >= minCloseVsAnchorAvgPct)) continue;
 
         if (requireHigherLows && stableDays >= 2) {
           const half = Math.floor(stableDays / 2);
@@ -1375,14 +1388,21 @@ export const builtinPlugins: Plugin[] = [
         const baselineSeg = klines.slice(stableStart - baselineDays, stableStart);
         const baselineMedian = medianOf(baselineSeg.map((k) => k.volume));
         if (!(baselineMedian > 0)) continue;
-        const recentAvgVol = avgVolumeOf(klines.slice(n - recentVolumeDays));
-        const volumeRatio = recentAvgVol / baselineMedian;
-        const volumeExcessPct = (volumeRatio - 1) * 100;
-        if (!(volumeExcessPct >= minVolumeExcessPct)) continue;
+        // 单日爆点：最近 burstWindowDays 根内至少一日量达基期中位数倍数（可要求收红）
+        let burstRatio = 0;
+        for (const b of klines.slice(n - burstWindowDays)) {
+          if (requireBurstUpDay && b.close < b.open) continue;
+          burstRatio = Math.max(burstRatio, b.volume / baselineMedian);
+        }
+        if (!(burstRatio >= minBurstVolumeRatio)) continue;
 
-        const volScore = Math.min(1, volumeRatio / 3);
+        const volScore = Math.min(1, burstRatio / ((minBurstVolumeRatio || 1) * 2));
         const reboundScore = Math.min(1, reboundPct / 10);
-        const strength = Math.min(1, Math.max(0.1, (volScore + reboundScore) / 2));
+        const reclaimScore = Math.min(1, Math.max(0, reclaimMarginPct / 10));
+        const strength = Math.min(
+          1,
+          Math.max(0.1, (volScore + reboundScore + reclaimScore) / 3),
+        );
         signals.push({
           symbol,
           signalType: 'BUY',
@@ -1392,12 +1412,13 @@ export const builtinPlugins: Plugin[] = [
           metrics: {
             close: last.close,
             anchorLow,
+            anchorAvgClose,
             reboundPct,
-            volumeRatio,
-            volumeExcessPct,
+            reclaimMarginPct,
+            burstVolumeRatio: burstRatio,
             stableLow: Math.min(...stableSeg.map((k) => k.low)),
           },
-          detail: `近${stableDays}日不破锚点低${anchorLow.toFixed(2)}(容忍${tolerancePct}%)，收盘距锚点+${reboundPct.toFixed(1)}%，量较基期中位数+${volumeExcessPct.toFixed(0)}%`,
+          detail: `近${stableDays}日不破锚点低${anchorLow.toFixed(2)}(容忍${tolerancePct}%)，收盘较锚点均价${anchorAvgClose.toFixed(2)} ${reclaimMarginPct >= 0 ? '+' : ''}${reclaimMarginPct.toFixed(1)}%，近${burstWindowDays}日单日爆点量比${burstRatio.toFixed(2)}`,
         });
       }
 

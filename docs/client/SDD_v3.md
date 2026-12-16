@@ -1206,7 +1206,7 @@ V3 **不改插件引擎**（50ms 预算、参数校验、沙箱约束全部沿�
 | id | 子类 | 判据要点 | 默认参数（起点） |
 |---|---|---|---|
 | `bottom_base_surge` 阴跌横盘放量大涨 | pattern | 以大涨日为锚三段连续窗口：①阴跌段累计跌幅 ≤ −15%（20 日）②底部横盘振幅 ≤12%（10 日）且均量 ≥ 阴跌段 1.5× ③最近 5 日内单日涨幅 ≥7% 且量 ≥ 横盘均量 2× 且收在当日振幅上部 15%；一字板默认剔除 | `declineDays=20, minDeclinePct=15, baseDays=10, maxBaseRangePct=12, minBaseVolumeRatio=1.5, surgeWindowDays=5, minSurgePct=7, minSurgeVolumeRatio=2, excludeOneWordSurge=true` |
-| `no_new_low_volume` 不创新低企稳放量 | volume | 锚点 = 企稳窗口前 20 日最低价；窗口（10 日）内 low/close 均不低于锚点×(1−1%) 且最新收盘 ≥ 锚点×(1+2%)；最近 3 日均量较窗口前 20 日量**中位数**超出 ≥50% | `stableDays=10, anchorDays=20, tolerancePct=1, minReboundFromAnchorPct=2, requireHigherLows=false, recentVolumeDays=3, baselineDays=20, minVolumeExcessPct=50` |
+| `no_new_low_volume` 不创新低企稳放量（v2，2026-12-15 收紧） | volume | 锚点 = 企稳窗口前 20 日最低价与平均收盘；窗口（10 日）内 low/close 均不低于锚点低点×(1−1%)；最新收盘 ≥ 锚点低点×(1+2%) **且 ≥ 锚点均收×(1+0%)（收复确认）**；最近 5 日内至少一日量 ≥ 窗口前 20 日量**中位数**×2.0 且收红（单日爆点，排除放量阴线） | `stableDays=10, anchorDays=20, tolerancePct=1, minReboundFromAnchorPct=2, minCloseVsAnchorAvgPct=0, requireHigherLows=false, burstWindowDays=5, baselineDays=20, minBurstVolumeRatio=2, requireBurstUpDay=true`。⚠️ v2 全史校准（stride=10）命中仍 458 只/日、超额≈0，**未证明边际，不得宣传为有效策略**（见审计报告附录） |
 
 两插件跨字段校验：`days` 须覆盖三段/锚点所需窗口（否则预取不足静默漏选）；`recentVolumeDays ≤ stableDays`。
 共用原子（区间振幅、均量/中位量、相邻涨幅、一字板判定）在引擎内单点实现，禁止复制分叉。
