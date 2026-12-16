@@ -54,6 +54,8 @@ describe('Admin 触发面板', () => {
 
     await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
     expect(postMock.mock.calls[0]?.[0]).toBe('/admin/rerun-quotes');
+    // 🔴 长同步接口不能吃全局 10s 超时：补跑按 unit 总预算（6000s）+余量等 6600s
+    expect(postMock.mock.calls[0]?.[2]).toEqual({ timeout: 6_600_000 });
   });
 
   it('补跑过程显示进度状态且失败可重试', async () => {
@@ -113,11 +115,14 @@ describe('Admin 触发面板', () => {
     await user.click(screen.getByRole('button', { name: '确认执行' }));
     await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
     expect(postMock.mock.calls[0]?.[0]).toBe('/admin/datacheck/trigger');
+    // 🔴 2026-12-16 生产实测：校验实测 41s、信号实测 20s+，全局 10s 超时会先 abort 报失败（服务端实际跑完）
+    expect(postMock.mock.calls[0]?.[2]).toEqual({ timeout: 180_000 });
 
     await user.click(screen.getByRole('button', { name: '执行信号生成' }));
     await user.click(screen.getByRole('button', { name: '确认执行' }));
     await waitFor(() => expect(postMock).toHaveBeenCalledTimes(2));
     expect(postMock.mock.calls[1]?.[0]).toBe('/admin/run-signal');
+    expect(postMock.mock.calls[1]?.[2]).toEqual({ timeout: 300_000 });
   });
 
   it('手动生成资产快照需二次确认，成功后展示日期与持仓浮盈', async () => {
@@ -138,6 +143,7 @@ describe('Admin 触发面板', () => {
     await user.click(screen.getByRole('button', { name: '确认执行' }));
     await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
     expect(postMock.mock.calls[0]?.[0]).toBe('/admin/asset-snapshot');
+    expect(postMock.mock.calls[0]?.[2]).toEqual({ timeout: 60_000 });
 
     const notice = await screen.findByTestId('snapshot-notice');
     expect(notice).toHaveTextContent('快照日期 2026-12-16');

@@ -80,6 +80,25 @@ interface AssetSnapshotResult {
   } | null;
 }
 
+/**
+ * 四个触发接口的 per-request 超时（毫秒）—— 必须按各自后端预算设，不能沿用全局 10s。
+ *
+ * 🔴 2026-12-16 生产实测：全局 axios 超时 10000ms（`api/client.ts`）下，
+ *    数据校验实测 41s、信号生成插件段实测 20s+，浏览器在 10s 时先 abort 并报失败，
+ *    而服务端仍继续跑完（校验结果/信号都已落库）——用户看到「失败」但服务端已成功，
+ *    状态与实际不一致。以下预算与后端同步接口的最坏耗时对齐：
+ *    - rerun：tdx2db.service TimeoutStartSec=6000s + publish 余量 → 6600s
+ *    - datacheck：C1-C12 实测 41s，留外部源（C11/C12）慢速余量 → 180s
+ *    - signal：插件批量 + 定级算子，实测 20s+ → 300s
+ *    - snapshot：单次快照为两次 DuckDB 查询，慢在连接重开 → 60s
+ */
+const TRIGGER_TIMEOUT_MS = {
+  rerun: 6_600_000,
+  datacheck: 180_000,
+  signal: 300_000,
+  snapshot: 60_000,
+} as const;
+
 /** 触发种类 —— 决定请求地址与二次确认文案 */
 type TriggerKind = 'rerun' | 'datacheck' | 'signal' | 'snapshot';
 
@@ -183,7 +202,11 @@ export default function AdminTriggerPanel({ onChecksRefreshed }: AdminTriggerPan
     try {
       // 「补跑中」进轨迹 —— 补跑是同步接口，这一段覆盖整个请求时长
       setRerunProgress((p) => [...p, '补跑中']);
-      const res = await api.post('/admin/rerun-quotes', { reason: '管理员手动触发' });
+      const res = await api.post(
+        '/admin/rerun-quotes',
+        { reason: '管理员手动触发' },
+        { timeout: TRIGGER_TIMEOUT_MS.rerun },
+      );
       const body = res.data as ApiEnvelope<RerunResult>;
       if (isOkEnvelope(body)) {
         const result = body.data ?? {};
@@ -217,7 +240,9 @@ export default function AdminTriggerPanel({ onChecksRefreshed }: AdminTriggerPan
     setDatacheckError(null);
     setDatacheckNotice(null);
     try {
-      const res = await api.post('/admin/datacheck/trigger');
+      const res = await api.post('/admin/datacheck/trigger', undefined, {
+        timeout: TRIGGER_TIMEOUT_MS.datacheck,
+      });
       const body = res.data as ApiEnvelope<DatacheckResult>;
       if (isOkEnvelope(body)) {
         const summaries = body.data?.summaries ?? [];
@@ -250,7 +275,7 @@ export default function AdminTriggerPanel({ onChecksRefreshed }: AdminTriggerPan
     setSignalNotice(null);
     setSignalRaw(null);
     try {
-      const res = await api.post('/admin/run-signal');
+      const res = await api.post('/admin/run-signal', undefined, { timeout: TRIGGER_TIMEOUT_MS.signal });
       const body = res.data as ApiEnvelope<SignalRunResult>;
       if (isOkEnvelope(body)) {
         const stats = body.data?.stats ?? {};
@@ -288,7 +313,9 @@ export default function AdminTriggerPanel({ onChecksRefreshed }: AdminTriggerPan
     setSnapshotError(null);
     setSnapshotNotice(null);
     try {
-      const res = await api.post('/admin/asset-snapshot');
+      const res = await api.post('/admin/asset-snapshot', undefined, {
+        timeout: TRIGGER_TIMEOUT_MS.snapshot,
+      });
       const body = res.data as ApiEnvelope<AssetSnapshotResult>;
       if (isOkEnvelope(body)) {
         const profit = body.data?.snapshot?.total_profit_price;
