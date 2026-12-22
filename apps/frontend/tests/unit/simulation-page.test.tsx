@@ -152,6 +152,18 @@ function installApiMock() {
         mockResponse({ sz161725: '白酒LOF', sh515400: '芯片ETF', sh510300: '沪深300ETF' }),
       );
     }
+    if (url === '/simulations/index-series') {
+      // 与详情页 equity 的两日对齐（sh510300 缺省基准走白名单时默认取沪深300）
+      return Promise.resolve(
+        mockResponse({
+          symbol: 'sh000300',
+          series: [
+            { date: '2023-01-03', close: 3900 },
+            { date: '2026-01-05', close: 4200 },
+          ],
+        }),
+      );
+    }
     return Promise.reject(new Error(`unexpected GET ${url}`));
   });
 }
@@ -325,5 +337,41 @@ describe('模拟回测页', () => {
 
     await screen.findByTestId('simulation-detail');
     expect(screen.queryByRole('button', { name: '立即运行' })).toBeNull();
+  });
+
+  it('净值图：基准指数三选切换 + hover 显示净值/回撤/基准净值（2026-12-22 需求）', async () => {
+    renderWithRouter(<Simulation />);
+    await screen.findByTestId('simulation-detail');
+
+    // 默认基准 = profile.benchmarkSymbol（sh510300 不在三选白名单）⇒ 缺省沪深300
+    const select = screen.getByLabelText('基准指数：');
+    expect(select).toHaveValue('sh000300');
+    // 三个备选项齐全
+    expect(screen.getByText('沪深300（sh000300）')).toBeInTheDocument();
+    expect(screen.getByText('创业板（sz399006）')).toBeInTheDocument();
+    expect(screen.getByText('科创50（sh000688）')).toBeInTheDocument();
+    // 缺省序列已取（params 带回测区间）
+    expect(getMock).toHaveBeenCalledWith('/simulations/index-series', {
+      params: { symbol: 'sh000300', start: '2023-01-03', end: '2026-01-05' },
+    });
+
+    // hover 第二个净值点：tooltip 显示该交易日 日期 / 净值 / 回撤 / 基准
+    const point = await screen.findByTestId('sim-equity-point-1');
+    await userEvent.hover(point);
+    const tip = screen.getByTestId('sim-equity-tooltip');
+    expect(tip.textContent).toContain('2026-01-05');
+    expect(tip.textContent).toContain('319,537.75'); // 净值（money 千分位）
+    expect(tip.textContent).toContain('回撤');
+    // 基准归一：500000 × 4200/3900 ≈ 538,461
+    expect(tip.textContent).toContain('基准 沪深300');
+
+    // 切换到创业板：重新取数；缓存命中前状态复位
+    await userEvent.selectOptions(select, 'sz399006');
+    expect(getMock).toHaveBeenCalledWith('/simulations/index-series', {
+      params: { symbol: 'sz399006', start: '2023-01-03', end: '2026-01-05' },
+    });
+    // 切换后下拉值与图例（虚线标注）随之更新
+    expect(select).toHaveValue('sz399006');
+    await screen.findByText(/创业板（虚线）/);
   });
 });
