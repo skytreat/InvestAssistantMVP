@@ -120,8 +120,9 @@ if (!MARKET_DATA_NUMERIC_AVAILABLE) {
 /**
  * 链路主用户 —— **由 `POST /api/auth/register` 匿名注册产生**（库里 0 用户 ⇒ 自动 admin）。
  *
- * ⚠️ 为什么主用户就是 admin：SDD §4.4 / PRD D5 只登记了「首个注册自动 admin」这一条路径，
- *   它是**唯一**经 HTTP 可达的建号入口（见下方「已知缺陷」注释）。
+ * ⚠️ 为什么主用户就是 admin：SDD §4.4 / PRD D5 登记的 bootstrap 路径就是
+ *   「库里 0 用户时匿名注册 → 自动 admin」，本文件刻意从空库走这条真实入口起步
+ *   （见下方「1. 注册」处说明，含 2026-12-22 admin 带 token 建号分支的修复注记）。
  *   主用户同时具备 admin 身份 → 备份恢复 / 角色管理这两步也能用同一个会话串下去。
  */
 const ADMIN_USER = 'smoke5_admin';
