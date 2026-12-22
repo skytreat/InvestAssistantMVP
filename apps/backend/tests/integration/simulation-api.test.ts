@@ -10,8 +10,15 @@ import os from 'node:os';
 import { createTestApp, cleanupIntegrationTest, makeUserToken } from './_helpers.js';
 import { BacktestStore } from '../../src/services/backtest/store/backtestDb.js';
 
-const { quoteDateRef } = vi.hoisted(() => ({
+const { quoteDateRef, queryDuckDBColumnarMock } = vi.hoisted(() => ({
   quoteDateRef: { value: '2026-01-05' as string | null },
+  queryDuckDBColumnarMock: vi.fn(),
+}));
+
+/** 指数序列端点走 `loadIndexBars`（列主序）；参数形状 [codes..., start, end]（见 dynamicPanel.ts:123-146） */
+vi.mock('../../src/db/duckdb.js', () => ({
+  queryDuckDB: vi.fn(async () => []),
+  queryDuckDBColumnar: queryDuckDBColumnarMock,
 }));
 
 vi.mock('../../src/services/marketData.js', async (importOriginal) => {
@@ -37,6 +44,12 @@ async function post(url: string, payload: unknown, token = bundle.adminToken) {
 
 beforeAll(async () => {
   quoteDateRef.value = '2026-01-05';
+  // 缺省 mock：返回空列主序结果，避免触达真实 DuckDB（各用例自行覆盖实现）
+  queryDuckDBColumnarMock.mockImplementation(async () => ({
+    names: ['symbol', 'date', 'open', 'high', 'low', 'close', 'preclose', 'volume', 'amount'],
+    column: () => [] as unknown[],
+    columnAt: () => [] as unknown[],
+  }));
   bundle = await createTestApp();
 });
 
@@ -131,6 +144,129 @@ describe('不做 HTTP 条件缓存（If-None-Match 必须被忽略）', () => {
       const body = JSON.parse(res.body) as { code: number };
       expect(body.code).toBe(0);
     }
+  });
+});
+
+describe('基准指数序列（/api/simulations/index-series）', () => {
+  /** mock 列主序结果：params = [codes..., start, end]，每代码逐日一行 */
+  function mockIndexBars(
+    codeToBars: ReadonlyArray<{ symbol: string; bars: ReadonlyArray<{ date: string; close: number }> }>,
+  ): void {
+    queryDuckDBColumnarMock.mockImplementation(async (_sql: string, params: unknown[]) => {
+      const start = String(params[params.length - 2]);
+      const end = String(params[params.length - 1]);
+      const codes = params.slice(0, -2) as string[];
+      const cols: Record<string, unknown[]> = {
+        symbol: [],
+        date: [],
+        open: [],
+        high: [],
+        low: [],
+        close: [],
+        preclose: [],
+        volume: [],
+        amount: [],
+      };
+      for (const { symbol, bars } of codeToBars) {
+        if (!codes.includes(symbol)) continue;
+        for (const bar of bars) {
+          if (bar.date < start || bar.date > end) continue;
+          cols.symbol.push(symbol);
+          cols.date.push(bar.date);
+          cols.open.push(bar.close);
+          cols.high.push(bar.close);
+          cols.low.push(bar.close);
+          cols.close.push(bar.close);
+          cols.preclose.push(bar.close);
+          cols.volume.push(0);
+          cols.amount.push(0);
+        }
+      }
+      return {
+        names: ['symbol', 'date', 'open', 'high', 'low', 'close', 'preclose', 'volume', 'amount'],
+        column: (name: string) => (cols[name] ?? []) as unknown[],
+        columnAt: (_index: number) => [] as unknown[],
+      };
+    });
+  }
+
+  it('白名单代码 + 区间过滤返回升序收盘价序列', async () => {
+    mockIndexBars([
+      {
+        symbol: 'sh000300',
+        bars: [
+          { date: '2026-01-02', close: 3800 },
+          { date: '2026-01-05', close: 3850 },
+          { date: '2026-01-06', close: 3900 },
+        ],
+      },
+    ]);
+    const res = await bundle.app.inject({
+      method: 'GET',
+      url: '/api/simulations/index-series?symbol=sh000300&start=2026-01-02&end=2026-01-05',
+      headers: auth(),
+    });
+    expect(res.statusCode).toBe(200);
+    const body = JSON.parse(res.body);
+    expect(body.code).toBe(0);
+    expect(body.data.symbol).toBe('sh000300');
+    expect(body.data.series).toEqual([
+      { date: '2026-01-02', close: 3800 },
+      { date: '2026-01-05', close: 3850 },
+    ]);
+  });
+
+  it('缺省 start/end 返回该指数全部（mock 内）行情', async () => {
+    mockIndexBars([{ symbol: 'sz399006', bars: [{ date: '2026-01-05', close: 2100 }] }]);
+    const res = await bundle.app.inject({
+      method: 'GET',
+      url: '/api/simulations/index-series?symbol=sz399006',
+      headers: auth(),
+    });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).data.series).toEqual([{ date: '2026-01-05', close: 2100 }]);
+  });
+
+  it('非白名单代码 400 PARAM_INVALID（含 profile 基准 sh510300 这类 ETF）', async () => {
+    for (const bad of ['sh510300', 'sh000001', '', 'sh000300x']) {
+      const res = await bundle.app.inject({
+        method: 'GET',
+        url: `/api/simulations/index-series?symbol=${encodeURIComponent(bad)}`,
+        headers: auth(),
+      });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).code).toBe('PARAM_INVALID');
+    }
+  });
+
+  it('日期格式非法或 start>end 400', async () => {
+    for (const url of [
+      '/api/simulations/index-series?symbol=sh000300&start=2026/01/02',
+      '/api/simulations/index-series?symbol=sh000300&start=2026-01-02&end=2026-01-01',
+    ]) {
+      const res = await bundle.app.inject({ method: 'GET', url, headers: auth() });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).code).toBe('PARAM_INVALID');
+    }
+  });
+
+  it('区间内无 bar 返回空序列（不报错，前端据此降级）', async () => {
+    mockIndexBars([{ symbol: 'sh000688', bars: [{ date: '2019-12-31', close: 1000 }] }]);
+    const res = await bundle.app.inject({
+      method: 'GET',
+      url: '/api/simulations/index-series?symbol=sh000688&start=2023-01-01&end=2023-06-30',
+      headers: auth(),
+    });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).data.series).toEqual([]);
+  });
+
+  it('无 token 401', async () => {
+    const res = await bundle.app.inject({
+      method: 'GET',
+      url: '/api/simulations/index-series?symbol=sh000300',
+    });
+    expect(res.statusCode).toBe(401);
   });
 });
 

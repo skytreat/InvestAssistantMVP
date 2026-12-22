@@ -72,6 +72,23 @@ interface SimulationEquityPoint {
   exposure: number;
 }
 
+/** 基准指数收盘价序列（`GET /simulations/index-series`） */
+interface IndexSeriesPoint {
+  date: string;
+  close: number;
+}
+
+/**
+ * 净值图「基准指数」下拉选项 —— 与后端 `SIMULATION_BENCHMARK_INDEX_OPTIONS` 白名单一一对应
+ * （apps/backend/src/routes/simulation.ts；前端不 import 后端源码，此处照后端口径声明，未知代码后端 400）。
+ */
+const BENCHMARK_INDEX_OPTIONS: ReadonlyArray<{ symbol: string; label: string }> = [
+  { symbol: 'sh000300', label: '沪深300' },
+  { symbol: 'sz399006', label: '创业板' },
+  { symbol: 'sh000688', label: '科创50' },
+];
+const BENCHMARK_INDEX_DEFAULT = 'sh000300';
+
 interface SimulationTrade {
   seq: number;
   date: string;
@@ -220,12 +237,92 @@ function parseMonthlyReturns(metrics: Record<string, unknown>): Array<{ month: s
   return out.sort((a, b) => a.month.localeCompare(b.month));
 }
 
-/** 净值 + 回撤（极简 SVG，不引图表库；与纸面账户/K 线图的零依赖口径一致） */
-function PerformanceChart({ points }: { points: SimulationEquityPoint[] }) {
+/** 净值 + 回撤（极简 SVG，不引图表库；与纸面账户/K 线图的零依赖口径一致）
+ *
+ * 叠加「基准指数」曲线（2026-12-22 需求）：
+ *  - 基准下拉三选（沪深300/创业板/科创50，与后端白名单同口径），曲线数据按需取
+ *    `GET /simulations/index-series`（按回测全区间，时间轴 slider 截断窗口不重取）；
+ *  - 两曲线同量纲对比：基准收盘换算为 `基准净值 = 策略首日期净值 × close/close(窗口内首个有bar日)`，
+ *    窗口内无 bar 的交易日（如指数未上市）断线，不沿用前值（与「无数据」语义一致）；
+ *  - hover：逐点透明命中圆（ReturnCurve YieldCurve 先例，jsdom 可测）→ 十字线 + tooltip
+ *    显示该交易日 策略净值 / 当日回撤 / 基准净值与累计涨幅。
+ */
+function PerformanceChart({
+  points,
+  defaultBenchmark,
+}: {
+  points: SimulationEquityPoint[];
+  defaultBenchmark: string;
+}) {
   const [start, setStart] = useState(0);
   const maxStart = Math.max(0, points.length - 2);
   const safeStart = Math.min(start, maxStart);
   const view = points.slice(safeStart);
+
+  const [benchmark, setBenchmark] = useState(() =>
+    BENCHMARK_INDEX_OPTIONS.some((o) => o.symbol === defaultBenchmark)
+      ? defaultBenchmark
+      : BENCHMARK_INDEX_DEFAULT,
+  );
+  const benchmarkOption =
+    BENCHMARK_INDEX_OPTIONS.find((o) => o.symbol === benchmark) ?? BENCHMARK_INDEX_OPTIONS[0];
+
+  /** 基准序列状态：按 symbol 缓存；error/empty 与加载中区分（加载中仍画净值线，基准线暂缺） */
+  const [benchState, setBenchState] = useState<{
+    symbol: string;
+    status: 'loading' | 'ready' | 'error' | 'empty';
+    series: IndexSeriesPoint[];
+  }>({ symbol: benchmark, status: 'loading', series: [] });
+  const benchCacheRef = useRef(
+    new Map<string, { status: 'ready' | 'error' | 'empty'; series: IndexSeriesPoint[] }>(),
+  );
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+
+  /** 基准序列区间签名：回测首末日期（`points` 引用在 detail 缓存命中时稳定，切换策略时组件 key 重挂载） */
+  const rangeKey = points.length > 0 ? `${points[0].date}|${points[points.length - 1].date}` : '';
+  useEffect(() => {
+    if (points.length < 2) return;
+    const cached = benchCacheRef.current.get(benchmark);
+    if (cached) {
+      setBenchState({ symbol: benchmark, status: cached.status, series: cached.series });
+      return;
+    }
+    let cancelled = false;
+    setBenchState({ symbol: benchmark, status: 'loading', series: [] });
+    api
+      .get('/simulations/index-series', {
+        params: { symbol: benchmark, start: points[0].date, end: points[points.length - 1].date },
+      })
+      .then((res) => {
+        if (cancelled) return;
+        if (!isOkEnvelope(res.data)) throw new Error(String(res.data?.message ?? '指数序列请求失败'));
+        const data = res.data.data as { series: IndexSeriesPoint[] };
+        const series = Array.isArray(data.series) ? data.series : [];
+        benchCacheRef.current.set(benchmark, {
+          status: series.length > 0 ? 'ready' : 'empty',
+          series,
+        });
+        setBenchState({ symbol: benchmark, status: series.length > 0 ? 'ready' : 'empty', series });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        // 不写缓存（临时网络错误可随下次切换重试）；图面降级为不画基准线
+        setBenchState({ symbol: benchmark, status: 'error', series: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // points 引用稳定（detail 缓存命中复用同一对象；切换策略时组件 key 变化重挂载），
+    // 直接依赖 points 不会重复发请求；rangeKey 保留作 fetch 参数的区间签名
+  }, [benchmark, rangeKey, points]);
+
+  // 时间轴窗口变化时 hover 索引可能越界，回到窗口外自动清空
+  useEffect(() => {
+    if (hoverIndex !== null && hoverIndex >= view.length) setHoverIndex(null);
+    // 无依赖数组是刻意的：越界只在 view 收缩时发生（hoverIndex/view.length 是判据本身，
+    // 列入依赖会在每次 hover 时多余运行且无法表达「任意变化都检查」的意图）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   if (points.length < 2 || view.length < 2) {
     return (
@@ -242,8 +339,24 @@ function PerformanceChart({ points }: { points: SimulationEquityPoint[] }) {
   const ddTop = 178;
   const ddH = 42;
   const values = view.map((p) => p.equity);
-  const min = Math.min(...values);
-  const max = Math.max(...values);
+
+  // ── 基准曲线（与净值同量纲）：窗口内首个有 bar 的指数日为 1.0 归一起点 ──
+  const benchByDate = new Map(benchState.series.map((b) => [b.date, b.close]));
+  const benchView: Array<number | null> = view.map((p) => benchByDate.get(p.date) ?? null);
+  const benchBase = benchView.find((v) => v !== null) ?? null;
+  const equityBase = view[0].equity;
+  const benchScaled: Array<number | null> = benchView.map((v) =>
+    v !== null && benchBase !== null && benchBase > 0 ? (equityBase * v) / benchBase : null,
+  );
+  // 累计涨幅（相对窗口内归一起点）：tooltip 用
+  const benchPctOf: Array<number | null> = benchView.map((v) =>
+    v !== null && benchBase !== null && benchBase > 0 ? v / benchBase - 1 : null,
+  );
+  const benchHasLine = benchScaled.some((v) => v !== null);
+
+  const yValues = [...values, ...(benchHasLine ? benchScaled.filter((v): v is number => v !== null) : [])];
+  const min = Math.min(...yValues);
+  const max = Math.max(...yValues);
   const span = max - min || 1;
   const maxDd = Math.max(0.0001, ...view.map((p) => p.drawdownRatio));
   const step = (W - pad * 2) / (view.length - 1);
@@ -252,14 +365,73 @@ function PerformanceChart({ points }: { points: SimulationEquityPoint[] }) {
     const y = pad + (1 - (p.equity - min) / span) * (equityH - pad * 2);
     return `${x.toFixed(2)},${y.toFixed(2)}`;
   });
+  const benchCoords: string[] = [];
+  benchView.forEach((_, i) => {
+    const v = benchScaled[i];
+    if (v === null) return; // 断线（该日无指数 bar）
+    const x = pad + i * step;
+    const y = pad + (1 - (v - min) / span) * (equityH - pad * 2);
+    benchCoords.push(`${x.toFixed(2)},${y.toFixed(2)}`);
+  });
   const first = view[0];
   const last = view[view.length - 1];
 
+  const hovered = hoverIndex !== null ? view[hoverIndex] : null;
+  const hoveredX = hoverIndex !== null ? pad + hoverIndex * step : 0;
+  const hoveredY =
+    hoverIndex !== null ? pad + (1 - (view[hoverIndex].equity - min) / span) * (equityH - pad * 2) : 0;
+
   return (
-    <div>
+    <div style={{ position: 'relative' }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: SPACING.gapBase,
+          marginBottom: SPACING.gapTight,
+          fontSize: TYPO.captionSize,
+          color: COLORS.textSecondary,
+        }}
+      >
+        <label htmlFor="sim-benchmark-index" style={{ color: COLORS.textSecondary }}>
+          基准指数：
+        </label>
+        <select
+          id="sim-benchmark-index"
+          value={benchmark}
+          onChange={(e) => {
+            setBenchState({ symbol: e.target.value, status: 'loading', series: [] });
+            setHoverIndex(null);
+            setBenchmark(e.target.value);
+          }}
+          style={{
+            padding: '2px 6px',
+            border: `1px solid ${COLORS.borderMedium}`,
+            borderRadius: RADIUS.sm,
+            fontSize: TYPO.captionSize,
+            background: COLORS.cardBg,
+            color: COLORS.textPrimary,
+          }}
+        >
+          {BENCHMARK_INDEX_OPTIONS.map((o) => (
+            <option key={o.symbol} value={o.symbol}>
+              {o.label}（{o.symbol}）
+            </option>
+          ))}
+        </select>
+        <span style={{ color: COLORS.textMuted }}>
+          {benchState.status === 'error'
+            ? '基准指数行情获取失败，未叠加基准曲线'
+            : benchState.status === 'empty'
+              ? '该指数区间内无行情，未叠加基准曲线'
+              : benchHasLine
+                ? `基准曲线按窗口起点归一（${benchmarkOption.label} 首个交易日 = ${money(equityBase)}）`
+                : ''}
+        </span>
+      </div>
       <svg
         role="img"
-        aria-label={`模拟回测净值与回撤：${first.date} 至 ${last.date}，共 ${view.length} 个交易日`}
+        aria-label={`模拟回测净值与回撤：${first.date} 至 ${last.date}，共 ${view.length} 个交易日，基准 ${benchmarkOption.label}`}
         viewBox={`0 0 ${W} ${H}`}
         style={{
           width: '100%',
@@ -277,7 +449,38 @@ function PerformanceChart({ points }: { points: SimulationEquityPoint[] }) {
           stroke={COLORS.borderMedium}
           strokeWidth={0.6}
         />
+        {benchHasLine && (
+          <polyline
+            fill="none"
+            stroke={COLORS.success}
+            strokeWidth={1.2}
+            strokeDasharray="5 3"
+            points={benchCoords.join(' ')}
+          />
+        )}
         <polyline fill="none" stroke={COLORS.brand} strokeWidth={1.6} points={coords.join(' ')} />
+        {hoverIndex !== null && (
+          <g>
+            <line
+              x1={hoveredX}
+              y1={pad}
+              x2={hoveredX}
+              y2={ddTop + ddH}
+              stroke={COLORS.textMuted}
+              strokeWidth={0.8}
+              strokeDasharray="3 3"
+            />
+            <circle cx={hoveredX} cy={hoveredY} r={3} fill={COLORS.brand} />
+            {benchScaled[hoverIndex] !== null && (
+              <circle
+                cx={hoveredX}
+                cy={pad + (1 - ((benchScaled[hoverIndex] as number) - min) / span) * (equityH - pad * 2)}
+                r={3}
+                fill={COLORS.success}
+              />
+            )}
+          </g>
+        )}
         {view.map((p, i) => {
           const height = Math.max(0.5, (p.drawdownRatio / maxDd) * ddH);
           return (
@@ -295,13 +498,68 @@ function PerformanceChart({ points }: { points: SimulationEquityPoint[] }) {
         <text x={pad} y={ddTop - 6} fontSize={10} fill={COLORS.textSecondary}>
           回撤（最大 {pct(maxDd)}）
         </text>
+        <text x={W - pad} y={ddTop - 6} fontSize={10} fill={COLORS.textSecondary} textAnchor="end">
+          策略净值（实线）{benchHasLine ? ` / ${benchmarkOption.label}（虚线）` : ''}
+        </text>
         <text x={pad} y={H - 4} fontSize={10} fill={COLORS.textMuted}>
           {first.date}
         </text>
         <text x={W - pad} y={H - 4} fontSize={10} fill={COLORS.textMuted} textAnchor="end">
           {last.date}
         </text>
+        {/*
+          命中区（每个净值点一个透明圆）：悬停显示该交易日净值 / 回撤 / 基准。
+          ⚠️ `fill="transparent"` + `pointerEvents:'all'` —— `fill="none"` 的元素**不接收指针事件**
+          （ReturnCurve YieldCurve 先例，jsdom 下直接可测）。
+        */}
+        {view.map((p, i) => (
+          <circle
+            key={`hit-${p.date}-${i}`}
+            data-testid={`sim-equity-point-${i}`}
+            cx={pad + i * step}
+            cy={pad + (1 - (p.equity - min) / span) * (equityH - pad * 2)}
+            r={Math.max(4, step)}
+            fill="transparent"
+            style={{ pointerEvents: 'all', cursor: 'crosshair' }}
+            onMouseEnter={() => setHoverIndex(i)}
+            onMouseLeave={() => setHoverIndex((cur) => (cur === i ? null : cur))}
+          />
+        ))}
       </svg>
+      {hovered && hoverIndex !== null && (
+        <div
+          data-testid="sim-equity-tooltip"
+          style={{
+            position: 'absolute',
+            left: `${(hoveredX / W) * 100}%`,
+            top: `${(hoveredY / H) * 100}%`,
+            transform: 'translate(-50%, calc(-100% - 8px))',
+            background: COLORS.textPrimary,
+            color: COLORS.cardBg,
+            padding: '4px 8px',
+            borderRadius: RADIUS.sm,
+            fontSize: TYPO.captionSize,
+            lineHeight: '16px',
+            whiteSpace: 'nowrap',
+            pointerEvents: 'none',
+            zIndex: 5,
+          }}
+        >
+          <div>{hovered.date}</div>
+          <div>净值 {money(hovered.equity)}</div>
+          <div>回撤 {pct(hovered.drawdownRatio)}</div>
+          {benchState.status === 'ready' &&
+            (benchPctOf[hoverIndex] !== null ? (
+              <div>
+                基准 {benchmarkOption.label} {money(benchScaled[hoverIndex] as number)}（
+                {benchPctOf[hoverIndex]! >= 0 ? '+' : ''}
+                {pct(benchPctOf[hoverIndex])}）
+              </div>
+            ) : (
+              <div>基准 {benchmarkOption.label} 无数据</div>
+            ))}
+        </div>
+      )}
       <div
         style={{
           display: 'flex',
@@ -319,13 +577,19 @@ function PerformanceChart({ points }: { points: SimulationEquityPoint[] }) {
           min={0}
           max={maxStart}
           value={safeStart}
-          onChange={(e) => setStart(Number(e.target.value))}
+          onChange={(e) => {
+            setHoverIndex(null);
+            setStart(Number(e.target.value));
+          }}
           style={{ flex: 1 }}
         />
         <span style={{ minWidth: 78, textAlign: 'right' }}>{first.date}</span>
       </div>
       <div style={{ fontSize: TYPO.captionSize, color: COLORS.textSecondary, marginTop: SPACING.gapTight }}>
         区间 {first.date} → {last.date}；净值 {money(min)} ~ {money(max)}
+        {benchHasLine
+          ? `；基准 ${benchmarkOption.label}（窗口起点归一）${pct(benchPctOf[view.length - 1] ?? null)} 累计`
+          : ''}
       </div>
     </div>
   );
@@ -1187,7 +1451,11 @@ export default function Simulation() {
 
                   <div style={{ marginTop: SPACING.gapLoose }}>
                     <div style={cardTitleStyle}>净值与回撤</div>
-                    <PerformanceChart key={detail.run.runId} points={detail.equity} />
+                    <PerformanceChart
+                      key={detail.run.runId}
+                      points={detail.equity}
+                      defaultBenchmark={detail.profile.benchmarkSymbol}
+                    />
                   </div>
 
                   <div style={{ marginTop: SPACING.gapLoose }}>
