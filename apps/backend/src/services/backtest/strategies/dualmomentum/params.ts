@@ -786,8 +786,10 @@ function normalizePoolExtensionJson(raw: Readonly<Record<string, unknown>>, fall
     candidate = v;
   }
   if (!candidate) return fallback; // 缺省 fallback='[]'
+  // 🔴 谓词曾写成 `x.trim() !== x`（只保留带空格条目、正常代码全被滤掉，池扩展恒为空），
+  //    2026-12 由 backtest-dm-panel-extra 回归测试证伪后翻转：只保留无填充空白的合法代码。
   const out = candidate.filter(
-    (x): x is string => typeof x === 'string' && x.trim() !== '' && x.trim() !== x,
+    (x): x is string => typeof x === 'string' && x.trim() !== '' && x.trim() === x,
   );
   const dedup = [...new Set(out)];
   return dedup.length > 0 ? JSON.stringify(dedup) : fallback;
@@ -888,6 +890,40 @@ export function resolveDualMomentumParams(
     // ADR-032：档 3 路径补判 3 类数据质量/纪律过滤；缺省 false = 跑赢档缺省基线不变
     enforceDataQuality: bool(src, 'enforceDataQuality', d.enforceDataQuality),
   };
+}
+
+/**
+ * 「策略会下单、但不在固定池 / DAS 锁定池里」的面板装载标的：防御回退标的 + 池扩展标的。
+ *
+ * 🔴 **为什么必须显式收集**（ADR-024 §6 实测踩坑）：这类标的不在固定池装载清单里时，
+ * 面板里根本没有它们的 bar ⇒ 执行层把「缺 bar」判成停牌（`missing-bar`），防御买单
+ * 每天失败、策略实际退化成切现金，指标照样算得出来、结论却错。CLI fixed 分支与
+ * sweep 面板共用本函数（按**本次运行已解析的参数**收集，而非只看默认值）。
+ *
+ * @param params 已解析参数（`resolveDualMomentumParams` 产物）；`poolExtension` 为归一后的 JSON 数组字符串
+ */
+export function dualMomentumPanelExtraSymbols(
+  params: Pick<DualMomentumParams, 'defensiveSymbol' | 'poolExtension'>,
+): string[] {
+  const out = new Set<string>();
+  const defensive = params.defensiveSymbol.trim();
+  if (defensive !== '') out.add(defensive);
+  try {
+    const parsed: unknown = JSON.parse(params.poolExtension);
+    if (Array.isArray(parsed)) {
+      // 与 `normalizePoolExtensionJson` 的归一口径一致：只收无填充空白的代码。
+      // 正常路径下 `params.poolExtension` 已归一、`s.trim() === s` 恒成立；此处对齐仅为
+      // 消除「绕过 resolve 直接传脏字符串」时面板多载一个策略不用的代码的不对称
+      // （池扩展带空白的条目会被归一滤掉，不应再进面板）。防御标的经 resolve 已 trim，
+      // 两种入参（trim 后与未 trim）都指向同一策略实际使用的代码，故保留 trim 语义。
+      for (const s of parsed) {
+        if (typeof s === 'string' && s.trim() !== '' && s.trim() === s) out.add(s);
+      }
+    }
+  } catch {
+    // 归一后恒为合法 JSON 数组字符串；直接构造 Pick 对象传入非法值时按「无池扩展」处理
+  }
+  return [...out];
 }
 
 /**
