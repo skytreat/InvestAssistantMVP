@@ -51,6 +51,8 @@ const U = {
   refresh: 'refresh-user',
   refresh2: 'refresh-user-2',
   rotate: 'rotate-user',
+  adminMade: 'admin-made-user',
+  normalMade: 'normal-made-user',
 };
 
 beforeAll(async () => {
@@ -151,6 +153,58 @@ describe('T64 —— register / refresh 的公开可达性（真实 registerRout
     // 旧 refresh_token 再用一次 → 必须失败
     const second = await post('/api/auth/refresh', { refresh_token: session.refresh_token });
     expect(second.status).toBe(401);
+  });
+
+  // 🔴 回归（2026-12-22 实测）：带 admin token 调 register 仍得到 REGISTRATION_CLOSED。
+  //   根因：`/api/auth/register` 在 PUBLIC_ROUTES 里，全局钩子提前 return、不解析
+  //   Authorization 头 ⇒ handler 里的 request.user 永远为空 ⇒ resolveRegisterRole
+  //   把 admin 调用误判为「匿名 + 库已有用户」。t57 的复刻钩子会填充 request.user，
+  //   故纯函数/复刻测试全绿也测不到此缺陷——必须走真实 registerRoutes。
+  it('库已有用户后带 **admin token** 注册普通用户 → 201 role=user', async () => {
+    const first = await post('/api/auth/register', { username: U.bootstrap, password: 'pw-123456' });
+    expect(first.status).toBe(201);
+    const adminToken = (first.body.data as { token: string }).token;
+
+    const r = await post(
+      '/api/auth/register',
+      { username: U.adminMade, password: 'pw-123456' },
+      { authorization: `Bearer ${adminToken}` },
+    );
+    expect(r.status).toBe(201);
+    expect((r.body.data as { user: { role: string } }).user.role).toBe('user');
+  });
+
+  it('带**普通用户 token** 注册 → 403 FORBIDDEN（而非 REGISTRATION_CLOSED）', async () => {
+    const first = await post('/api/auth/register', { username: U.bootstrap, password: 'pw-123456' });
+    const adminToken = (first.body.data as { token: string }).token;
+    const made = await post(
+      '/api/auth/register',
+      { username: U.normalMade, password: 'pw-123456' },
+      { authorization: `Bearer ${adminToken}` },
+    );
+    expect(made.status).toBe(201);
+    const userToken = (made.body.data as { token: string }).token;
+
+    const r = await post(
+      '/api/auth/register',
+      { username: U.guest, password: 'pw-123456' },
+      { authorization: `Bearer ${userToken}` },
+    );
+    expect(r.status).toBe(403);
+    expect(r.body.code).toBe('FORBIDDEN');
+  });
+
+  it('带**无效 token** 注册 → 按匿名处理（不 401）：库已有用户时 403 REGISTRATION_CLOSED', async () => {
+    const first = await post('/api/auth/register', { username: U.bootstrap, password: 'pw-123456' });
+    expect(first.status).toBe(201);
+
+    const r = await post(
+      '/api/auth/register',
+      { username: U.guest, password: 'pw-123456' },
+      { authorization: 'Bearer not-a-real-token' },
+    );
+    expect(r.status).toBe(403);
+    expect(r.body.code).toBe('REGISTRATION_CLOSED');
   });
 
   it('放行 register/refresh **不影响**其它路由的鉴权（仍需 Bearer token）', async () => {

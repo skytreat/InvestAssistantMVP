@@ -209,13 +209,10 @@ beforeAll(async () => {
   //   （匿名 + 库里 0 用户 → 首个用户自动 admin，SDD §4.4 / PRD D5）才可达。
   //   ⇒ 本文件**不预置** admin 用户，直接走真实的产品注册入口。
   //
-  // 🔴 **已知缺陷（本次发现，未修 —— 见汇报）**：
-  //   `routes/index.ts` 的全局 onRequest 钩子对 PUBLIC_ROUTES **提前 return**
-  //   ⇒ `/api/auth/register` 上 `request.user` 永远为空
-  //   ⇒ `resolveRegisterRole` 的「admin 调用 + 请求 user → 强制 role=user」分支
-  //     **在 HTTP 层不可达**（只被纯函数单测 t57 覆盖）。
-  //   本文件因此**只断言 SDD 已登记的路径**（首个注册自动 admin），
-  //   **不**把「admin 建号被拒」写成断言（那会把缺陷固化成契约）。
+  // 「admin 带 token 建号」分支（resolveRegisterRole）已于 2026-12-22 修复：
+  //   index.ts 全局钩子对 PUBLIC_ROUTES 改做可选鉴权、填充 request.user，
+  //   回归用例见 t64-public-routes.test.ts（走真实 registerRoutes）。
+  //   本文件仍只断言 SDD 已登记的路径（首个注册自动 admin）。
   snap.register = await app.inject({
     method: 'POST',
     url: '/api/auth/register',

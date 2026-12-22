@@ -49,7 +49,7 @@ import { registerGzipCompression } from '../lib/gzip.js';
  *
  * | 路由 | 此前为何不可达 | 放行后由谁防护 |
  * |---|---|---|
- * | `POST /api/auth/register` | 「匿名 + 库里 0 用户 → 首个用户自动 admin」这条 SDD §4.4 的 bootstrap 路径要求**匿名**调用 → 被钩子 401 | 路由**自身**的 `resolveRegisterRole`：匿名 + 已有用户 → **403 ADMIN_ALREADY_EXISTS / FORBIDDEN**；匿名 + 0 用户 → admin；普通用户 → 强制 role=user |
+ * | `POST /api/auth/register` | 「匿名 + 库里 0 用户 → 首个用户自动 admin」这条 SDD §4.4 的 bootstrap 路径要求**匿名**调用 → 被钩子 401 | 路由**自身**的 `resolveRegisterRole`：匿名 + 0 用户 → admin；匿名 + 已有用户 → **403 REGISTRATION_CLOSED**；普通用户带 token → **403 FORBIDDEN**；admin 带 token → 仅可建 role=user（钩子对公开路由做可选鉴权，见下方 onRequest） |
  * | `POST /api/auth/refresh` | 「access token 已过期后用 refresh 换新」要求**不带有效 access token** → 被钩子 401 | 路由**自身**校验 refresh_token：查库 hash + 有效期 + 轮换，非法 → **401 UNAUTHORIZED** |
  *
  * ⚠️ **两条路由都是自保护的**（鉴权逻辑在 handler 内部，不依赖全局钩子），
@@ -76,7 +76,22 @@ export async function registerRoutes(app: FastifyInstance) {
   app.addHook('onRequest', async (request, reply) => {
     const url = request.raw.url?.split('?')[0] ?? '';
     if (!url.startsWith('/api/')) return;
-    if (PUBLIC_ROUTES.has(url)) return;
+    if (PUBLIC_ROUTES.has(url)) {
+      // 可选鉴权（2026-12-22 回归修复）：公开路由不强制 token，但调用方带了有效
+      // token 时仍须填充 request.user。`POST /api/auth/register` 是双模路由——
+      // 「匿名 bootstrap 首用户」与「admin 带 token 建号」共用同一 handler，
+      // 此前提前 return 直接丢弃 Authorization 头 ⇒ admin 调用被误判为匿名
+      // ⇒ 403 REGISTRATION_CLOSED（报错文案却又指示用 admin 登录后调用）。
+      // 无 token / 无效 / 过期 token 在此**不**回 401：按匿名放行，由各 handler
+      // 自行裁决（register 的 resolveRegisterRole、refresh 的 refresh_token 校验），
+      // 否则 access 过期后的 refresh 与匿名 bootstrap 会被一并堵死。
+      const token = extractToken((request.headers as any).authorization);
+      if (token) {
+        const payload = verifyToken(token);
+        if (payload) (request as any).user = payload;
+      }
+      return;
+    }
 
     const token = extractToken((request.headers as any).authorization);
     if (!token) {

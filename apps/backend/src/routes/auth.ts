@@ -16,10 +16,9 @@ import { ok, fail } from '../lib/envelope.js';
  *                            可获得（库中已有用户时请求 admin → 403 ADMIN_ALREADY_EXISTS），
  *                            后续管理员变动走 PATCH /api/admin/role/:userId（body {"role":"admin"}）
  *
- * ⚠️ **当前 routes/index.ts 的 PUBLIC_ROUTES 白名单里没有 register / refresh**，
- *    全局 onRequest 钩子会对它们要 Bearer token（无 token → 401 NO_TOKEN）。
- *    因此「匿名注册首个用户」与「access 过期后用 refresh 换新」这两条路径**当前不可达**，
- *    需在 index.ts 的 PUBLIC_ROUTES 补这两项才能打通（不在本次改动范围内，见汇报）。
+ * register / refresh 已由 T64 加入 routes/index.ts 的 PUBLIC_ROUTES 白名单，
+ * 且钩子对公开路由做**可选鉴权**（带有效 token 时填充 request.user，无/无效 token
+ * 按匿名放行）——register 的「admin 带 token 建号」分支依赖这一点，见 index.ts。
  */
 
 /** access token 由 services/auth.ts 签发，TTL 7d（SDD S4）；refresh 30d（SDD §4.4 / S4） */
