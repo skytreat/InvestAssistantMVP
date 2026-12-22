@@ -210,7 +210,7 @@ beforeAll(async () => {
   //   ⇒ 本文件**不预置** admin 用户，直接走真实的产品注册入口。
   //
   // 「admin 带 token 建号」分支（resolveRegisterRole）已于 2026-12-22 修复：
-  //   index.ts 全局钩子对 PUBLIC_ROUTES 改做可选鉴权、填充 request.user，
+  //   index.ts 全局钩子对 register 改做可选鉴权、填充 request.user，
   //   回归用例见 t64-public-routes.test.ts（走真实 registerRoutes）。
   //   本文件仍只断言 SDD 已登记的路径（首个注册自动 admin）。
   snap.register = await app.inject({

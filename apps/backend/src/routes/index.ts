@@ -49,7 +49,7 @@ import { registerGzipCompression } from '../lib/gzip.js';
  *
  * | 路由 | 此前为何不可达 | 放行后由谁防护 |
  * |---|---|---|
- * | `POST /api/auth/register` | 「匿名 + 库里 0 用户 → 首个用户自动 admin」这条 SDD §4.4 的 bootstrap 路径要求**匿名**调用 → 被钩子 401 | 路由**自身**的 `resolveRegisterRole`：匿名 + 0 用户 → admin；匿名 + 已有用户 → **403 REGISTRATION_CLOSED**；普通用户带 token → **403 FORBIDDEN**；admin 带 token → 仅可建 role=user（钩子对公开路由做可选鉴权，见下方 onRequest） |
+ * | `POST /api/auth/register` | 「匿名 + 库里 0 用户 → 首个用户自动 admin」这条 SDD §4.4 的 bootstrap 路径要求**匿名**调用 → 被钩子 401 | 路由**自身**的 `resolveRegisterRole`：匿名 + 0 用户 → admin；匿名 + 已有用户 → **403 REGISTRATION_CLOSED**；普通用户带 token → **403 FORBIDDEN**；admin 带 token → 仅可建 role=user（钩子对 register 做可选鉴权，见下方 onRequest 与 OPTIONAL_AUTH_ROUTES） |
  * | `POST /api/auth/refresh` | 「access token 已过期后用 refresh 换新」要求**不带有效 access token** → 被钩子 401 | 路由**自身**校验 refresh_token：查库 hash + 有效期 + 轮换，非法 → **401 UNAUTHORIZED** |
  *
  * ⚠️ **两条路由都是自保护的**（鉴权逻辑在 handler 内部，不依赖全局钩子），
@@ -69,6 +69,16 @@ const PUBLIC_ROUTES = new Set([
   '/api/market/latest-date',
 ]);
 
+/**
+ * 需要可选鉴权的公开路由：不强制 token，但带有效 token 时填充 request.user。
+ * 目前只有 `/api/auth/register` 的 handler 消费调用方身份（resolveRegisterRole
+ * 区分匿名 / 普通用户 / admin），其余公开路由不读 request.user，没必要为每个
+ * 带 token 的公开请求（健康探针、market/latest 轮询等）白做一次验签。
+ * ⚠️ 新增「需要调用方身份」的公开路由时必须同步加进此集合——漏加的症状是
+ * handler 永远拿不到身份、按匿名裁决（2026-12-22 register 事故即源于此）。
+ */
+const OPTIONAL_AUTH_ROUTES = new Set(['/api/auth/register']);
+
 export async function registerRoutes(app: FastifyInstance) {
   // 大 JSON 响应（如模拟回测详情）gzip 压缩——未压缩时弱网下载易超前端 10s 超时
   registerGzipCompression(app);
@@ -77,14 +87,13 @@ export async function registerRoutes(app: FastifyInstance) {
     const url = request.raw.url?.split('?')[0] ?? '';
     if (!url.startsWith('/api/')) return;
     if (PUBLIC_ROUTES.has(url)) {
-      // 可选鉴权（2026-12-22 回归修复）：公开路由不强制 token，但调用方带了有效
-      // token 时仍须填充 request.user。`POST /api/auth/register` 是双模路由——
+      if (!OPTIONAL_AUTH_ROUTES.has(url)) return;
+      // 可选鉴权（2026-12-22 回归修复）：`POST /api/auth/register` 是双模路由——
       // 「匿名 bootstrap 首用户」与「admin 带 token 建号」共用同一 handler，
-      // 此前提前 return 直接丢弃 Authorization 头 ⇒ admin 调用被误判为匿名
-      // ⇒ 403 REGISTRATION_CLOSED（报错文案却又指示用 admin 登录后调用）。
-      // 无 token / 无效 / 过期 token 在此**不**回 401：按匿名放行，由各 handler
-      // 自行裁决（register 的 resolveRegisterRole、refresh 的 refresh_token 校验），
-      // 否则 access 过期后的 refresh 与匿名 bootstrap 会被一并堵死。
+      // 此前对白名单提前 return 直接丢弃 Authorization 头 ⇒ admin 调用被误判为
+      // 匿名 ⇒ 403 REGISTRATION_CLOSED（报错文案却又指示用 admin 登录后调用）。
+      // 无 token / 无效 / 过期 token 在此**不**回 401：按匿名放行，由 handler 的
+      // resolveRegisterRole 自行裁决，否则匿名 bootstrap 会被一并堵死。
       const token = extractToken((request.headers as any).authorization);
       if (token) {
         const payload = verifyToken(token);

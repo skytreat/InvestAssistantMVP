@@ -17,7 +17,7 @@ import { ok, fail } from '../lib/envelope.js';
  *                            后续管理员变动走 PATCH /api/admin/role/:userId（body {"role":"admin"}）
  *
  * register / refresh 已由 T64 加入 routes/index.ts 的 PUBLIC_ROUTES 白名单，
- * 且钩子对公开路由做**可选鉴权**（带有效 token 时填充 request.user，无/无效 token
+ * 且钩子对 register 做**可选鉴权**（带有效 token 时填充 request.user，无/无效 token
  * 按匿名放行）——register 的「admin 带 token 建号」分支依赖这一点，见 index.ts。
  */
 
