@@ -911,8 +911,13 @@ export function dualMomentumPanelExtraSymbols(
   try {
     const parsed: unknown = JSON.parse(params.poolExtension);
     if (Array.isArray(parsed)) {
+      // 与 `normalizePoolExtensionJson` 的归一口径一致：只收无填充空白的代码。
+      // 正常路径下 `params.poolExtension` 已归一、`s.trim() === s` 恒成立；此处对齐仅为
+      // 消除「绕过 resolve 直接传脏字符串」时面板多载一个策略不用的代码的不对称
+      // （池扩展带空白的条目会被归一滤掉，不应再进面板）。防御标的经 resolve 已 trim，
+      // 两种入参（trim 后与未 trim）都指向同一策略实际使用的代码，故保留 trim 语义。
       for (const s of parsed) {
-        if (typeof s === 'string' && s.trim() !== '') out.add(s.trim());
+        if (typeof s === 'string' && s.trim() !== '' && s.trim() === s) out.add(s);
       }
     }
   } catch {
