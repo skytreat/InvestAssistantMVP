@@ -43,6 +43,7 @@ import { BENCHMARK_SYMBOL, POOL_ORDER } from './strategies/dualmomentum/l1/param
 import {
   DUALMOMENTUM_DEFAULT_TRADE_RULES,
   dualMomentumLookback,
+  dualMomentumPanelExtraSymbols,
   resolveDualMomentumParams,
 } from './strategies/dualmomentum/params.js';
 import { computeAttribution, toAttributionRows } from './attribution/index.js';
@@ -714,6 +715,10 @@ async function runCommand(argv: readonly string[]): Promise<void> {
 
   // 固定池 / 防御 ETF / 用户标的 / 基准 —— 动态模式下必须仍在面板里（见 dynamicPanel 的 extraSymbols）
   // dualmomentum 的 7 只池必须显式补：`FIXED_ETF_POOL` 不含 `sh513000`
+  // 🔴 防御回退标的（缺省 `sh511260`）+ 池扩展标的同样必须装进面板：它们不在固定池里，
+  //    缺载 ⇒ 执行层把「面板缺 bar」误判成停牌 `suspended/missing-bar`，防御买单每天失败、
+  //    策略退化成切现金（生产模拟回测 2026-12 实测踩坑，与 sweep 路径已修的同源缺陷一致）。
+  //    按本次已解析的 `dmParams` 收集（非默认值），显式关闭防御（`defensiveSymbol=''`）时不加。
   const extraSymbols = [
     ...new Set([
       ...FIXED_ETF_POOL,
@@ -722,6 +727,7 @@ async function runCommand(argv: readonly string[]): Promise<void> {
       args.symbol,
       benchmark,
       ...(dmParams !== null ? POOL_ORDER : []),
+      ...(dmParams !== null ? dualMomentumPanelExtraSymbols(dmParams) : []),
     ]),
   ];
   const symbols = [...new Set([...extraSymbols, ...WEAK_PERIOD_INDEXES])];

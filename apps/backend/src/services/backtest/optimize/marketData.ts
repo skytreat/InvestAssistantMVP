@@ -18,7 +18,7 @@ import { loadUniversePanel } from '../universe/dynamicPanel.js';
 import { loadUniverseProvider } from '../universe/provider.js';
 import { loadCorporateActions } from '../corporateActions.js';
 import { createWufuRotationStrategy } from '../strategies/wufuRotation/index.js';
-import { DUALMOMENTUM_DEFAULTS } from '../strategies/dualmomentum/params.js';
+import { DUALMOMENTUM_DEFAULTS, dualMomentumPanelExtraSymbols } from '../strategies/dualmomentum/params.js';
 import type { BacktestData } from '../engine.js';
 import type { UniverseResolver } from '../universe/provider.js';
 
@@ -119,16 +119,8 @@ export async function loadSweepData(options: LoadSweepDataOptions): Promise<Swee
 export function collectStrategyExtraSymbols(extraSymbols: readonly string[] = []): string[] {
   const out = new Set<string>();
   for (const s of extraSymbols) if (s.trim() !== '') out.add(s.trim());
-  // 默认参数里的防御标的 + 池扩展标的（跟随 DUALMOMENTUM_DEFAULTS，改一处即生效）
-  const def = DUALMOMENTUM_DEFAULTS.defensiveSymbol.trim();
-  if (def !== '') out.add(def);
-  try {
-    const ext: unknown = JSON.parse(DUALMOMENTUM_DEFAULTS.poolExtension);
-    if (Array.isArray(ext)) {
-      for (const s of ext) if (typeof s === 'string' && s.trim() !== '') out.add(s.trim());
-    }
-  } catch {
-    /* 非法 JSON 忽略 */
-  }
+  // 默认参数里的防御标的 + 池扩展标的（跟随 DUALMOMENTUM_DEFAULTS，改一处即生效；
+  // 解析逻辑与 CLI 共用 dualMomentumPanelExtraSymbols，避免两处各漏一次）
+  for (const s of dualMomentumPanelExtraSymbols(DUALMOMENTUM_DEFAULTS)) out.add(s);
   return [...out];
 }
