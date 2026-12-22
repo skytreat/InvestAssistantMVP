@@ -400,7 +400,6 @@ function PerformanceChart({
           id="sim-benchmark-index"
           value={benchmark}
           onChange={(e) => {
-            setBenchState({ symbol: e.target.value, status: 'loading', series: [] });
             setHoverIndex(null);
             setBenchmark(e.target.value);
           }}
