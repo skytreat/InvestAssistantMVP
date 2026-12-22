@@ -19,8 +19,8 @@ beforeEach(() => {
  * ⚠️ **口径说明（务必先读）**
  *
  * `src/pages/Signals.tsx` 当前**没有**表格行的键盘导航 —— 结果表是纯 `<tr>`，
- * 没有 tabIndex、没有 onKeyDown。真正的「表格行键盘导航 / 焦点锁定 / ESC 关闭」
- * 属于 **T76 ⑤（a11y 收尾）**，不在本任务范围。
+ * 没有 tabIndex、没有 onKeyDown（T76 ⑤ a11y 收尾的实际范围是 aria-live / 弹窗
+ * 焦点锁定等，未包含行键盘导航，故此点仍是已知限制，不在本文件范围）。
  *
  * 故本文件把「信号键盘导航」落到**现有原生表单控件的键盘可达性与键盘操作**上：
  * 1. Tab 顺序：交易日期 → 起始日期 → 结束日期 → 标的代码 → 策略名称 → 方向 → 查询
@@ -30,12 +30,10 @@ beforeEach(() => {
  * 5. 查询参数组装：已填条件进 params，未填条件不进 params（源码：只有非空才加）
  * 6. 结果表可读：表头文案 + 方向列的中文映射（DIRECTION_LABEL）
  *
- * 🔴 **a11y 缺口（只报告、不在本任务修）**：
- * 源码里 `<label>交易日期</label>` 等 label **没有 htmlFor**，input 也没有 id，
- * → label 与控件**无程序化关联**，`screen.getByLabelText('交易日期')` 会抛错。
- * 同时 `<input type="date">` 在 aria-query 里**没有映射到任何 ARIA role**，
- * → 只能用 CSS 选择器定位该控件；「策略名称」输入框才是页面里**唯一**的 textbox。
- * label 关联修复属 T63 范围。
+ * 筛选区 label 的程序化关联已由 T63 补齐（`Signals.tsx` 各 label 均有
+ * `htmlFor="signals-*"` 且控件有对应 id）。唯一残留定位限制：`<input type="date">`
+ * 在 aria-query 里**没有映射到任何 ARIA role**，本文件仍用 CSS 选择器定位日期
+ * 控件（见下方 helper 处注释）；「策略名称」输入框是页面里**唯一**的 textbox。
  *
  * ⚠️ **jsdom 环境限制（两处，均已实测确认）**：
  * - `<input type="date">` 的 `selectionStart` 在 jsdom 中为 `null`（jsdom 不实现

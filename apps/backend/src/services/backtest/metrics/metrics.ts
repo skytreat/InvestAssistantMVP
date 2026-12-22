@@ -24,7 +24,8 @@ export interface EquityPoint {
    * 该日的基准收盘是「沿用上一有效值」（当日无基准 bar）。
    *
    * 这类日期不参与 alpha/beta 的成对日收益统计 —— 否则会把「沿用值 → 收益 0」
-   * 当成真实的零波动日，系统性压低 beta（M2 遗留的已知口径缺陷，M3 修复）。
+   * 当成真实的零波动日，系统性压低 beta（M2 曾有的口径缺陷，M3 起由指标层
+   * 按此标志整对剔除，见 computeMetrics 的 paired* 循环）。
    */
   benchmarkStale?: boolean;
   /** riskMv / equity（0~1） */

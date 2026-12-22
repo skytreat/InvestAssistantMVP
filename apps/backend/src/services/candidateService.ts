@@ -19,10 +19,10 @@
  *   禁止逐标的循环查询。
  *
  * ⚠️ 与既有实现的关系（**不要误读为重复实现**）：
- *   `routes/watch.ts:17` 的 `_crud(app, 'candidate')` 目前也注册了 `POST/GET /api/candidate`
- *   与 `POST /api/candidate/:asset_code/promote`，但**不写基准价、不收 price_mode**。
- *   本文件是 T50 要求的带基准价版本；T90 会做路由契约对齐，届时需确定唯一归属。
- *   在那之前二者行为不同是已知状态，不是本文件的 bug。
+ *   `routes/watch.ts` 此前用 `_crud(app, 'candidate')` 重复注册过同一批
+ *   `/api/candidate*` 路径（不写基准价、不收 price_mode，promote 还直接建 watch
+ *   关联），T92 已将 candidate 路由全部收敛到 `routes/candidate.ts`（路由）+
+ *   本文件（领域逻辑）为唯一实现，watch.ts 只剩自选部分。
  */
 
 import type { FastifyRequest } from 'fastify';

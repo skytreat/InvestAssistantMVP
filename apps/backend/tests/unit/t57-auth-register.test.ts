@@ -6,10 +6,11 @@
  *   - POST /api/auth/register（首个用户 admin / 其后仅 admin 建号 / 强制 role=user）
  *   - POST /api/auth/refresh（access 7d + refresh 30d 双 token；轮换后旧 refresh 立即失效）
  *
- * 测试用 Fastify 实例复刻 routes/index.ts 鉴权钩子的「挂 request.user」语义，
- * 但**刻意放行 register / refresh**：auth.ts:18-22 已注明 index.ts 的 PUBLIC_ROUTES
- * 当前未放行这两个路径（index.ts 不在本任务可改范围），不放开则匿名注册用例
- * 无法触达路由内部的角色裁决逻辑。
+ * 测试用 Fastify 实例复刻 routes/index.ts 鉴权钩子的「挂 request.user」语义：
+ * 带有效 token 才挂 user、无 token 直接放行——与现行 index.ts 对 register 的
+ * 可选鉴权（OPTIONAL_AUTH_ROUTES）一致。复刻的目的只是隔离测 auth handler
+ * 本身（不经完整 registerRoutes 的其它路由注册）；「公开路由可达性 +
+ * admin 带 token 建号」的真实链路回归在 t64-public-routes.test.ts。
  *
  * SQLite 隔离：register/refresh 会经 issueSession / writeSystemLog 打开 ConfigStore，
  * 用 mkdtempSync 覆盖 SQLITE_DB_PATH（与 t55 测试同款范式）。
