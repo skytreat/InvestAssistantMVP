@@ -380,6 +380,11 @@ function PerformanceChart({
   const hoveredX = hoverIndex !== null ? pad + hoverIndex * step : 0;
   const hoveredY =
     hoverIndex !== null ? pad + (1 - (view[hoverIndex].equity - min) / span) * (equityH - pad * 2) : 0;
+  /** 当日基准（同量纲净值 + 累计涨幅）；null = 该日无指数 bar（hover 行显示「无数据」） */
+  const hoveredBench =
+    hoverIndex !== null && benchState.status === 'ready' && benchPctOf[hoverIndex] !== null
+      ? { value: benchScaled[hoverIndex] as number, pct: benchPctOf[hoverIndex] as number }
+      : null;
 
   return (
     <div style={{ position: 'relative' }}>
@@ -548,11 +553,10 @@ function PerformanceChart({
           <div>净值 {money(hovered.equity)}</div>
           <div>回撤 {pct(hovered.drawdownRatio)}</div>
           {benchState.status === 'ready' &&
-            (benchPctOf[hoverIndex] !== null ? (
+            (hoveredBench !== null ? (
               <div>
-                基准 {benchmarkOption.label} {money(benchScaled[hoverIndex] as number)}（
-                {benchPctOf[hoverIndex]! >= 0 ? '+' : ''}
-                {pct(benchPctOf[hoverIndex])}）
+                基准 {benchmarkOption.label} {money(hoveredBench.value)}（{hoveredBench.pct >= 0 ? '+' : ''}
+                {pct(hoveredBench.pct)}）
               </div>
             ) : (
               <div>基准 {benchmarkOption.label} 无数据</div>

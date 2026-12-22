@@ -306,6 +306,12 @@ const ROUTE_CASES: RouteCase[] = [
   { method: 'GET', url: '/api/simulations' },
   { method: 'GET', url: '/api/simulations/:id' },
   { method: 'POST', url: '/api/simulations/:id/run', payload: { force: false } },
+  // 基准指数序列（symbol 白名单 + 日期区间；无行情时 DuckDB 查询失败走 500 fail envelope，契约仍成立）
+  {
+    method: 'GET',
+    url: '/api/simulations/index-series',
+    query: { symbol: 'sh000300', start: '2023-01-03', end: '2026-01-05' },
+  },
 
   // ── 管理员 ──
   { method: 'GET', url: '/api/admin/datacheck/result' },

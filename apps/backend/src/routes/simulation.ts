@@ -179,6 +179,8 @@ export async function registerSimulationRoutes(app: FastifyInstance) {
     }
     try {
       // 指数无复权视图，`loadIndexBars` 走 raw_kline_daily 基表（与回测 CLI 指数轨同口径）
+      // SQL 形状保持 `BETWEEN ? AND ?`：空边界用 DuckDB 支持的全局日界（合法 date 值，
+      // 比省略 BETWEEN 改写 SQL 更小改动；CI/迷你库上边界外查询返回空系列，行为一致）
       const bars = await loadIndexBars([symbol], start || '0001-01-01', end || '9999-12-31');
       const series = (bars.get(symbol) ?? []).map((b) => ({ date: b.date, close: b.close }));
       return reply.send(ok({ symbol, series }));
